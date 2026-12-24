@@ -31,7 +31,7 @@ static bool lending(void) {
 static bool is_settings_window(NSWindow* w) {
     if (!w || [w isKindOfClass:[NSPanel class]])
         return false;
-    NSString* settings = RXNS(RXN_166);
+    NSString* settings = RXNS(RXN_172);
     if ([w.identifier containsString:settings] || [w.frameAutosaveName containsString:settings] ||
         [NSStringFromClass(w.class) containsString:settings] || [w.title hasPrefix:settings])
         return true;
@@ -56,24 +56,24 @@ static void send_away(NSWindow* w) {
 
 static void reopen_one_window(void) {
     NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
-    NSData* data = [d dataForKey:RXNS(RXN_167)];
+    NSData* data = [d dataForKey:RXNS(RXN_173)];
     NSArray* all = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     if (![all isKindOfClass:NSArray.class] || all.count < 2)
         return;
-    NSData* last = [d dataForKey:RXNS(RXN_170)];
+    NSData* last = [d dataForKey:RXNS(RXN_176)];
     NSDictionary* focused = last ? [NSJSONSerialization JSONObjectWithData:last options:0 error:nil] : nil;
     id keep = all.firstObject;
     for (id w in all) {
         if (![w isKindOfClass:NSDictionary.class] || ![focused isKindOfClass:NSDictionary.class])
             continue;
-        id session = w[RXNS(RXN_136)];
-        if ([session isKindOfClass:NSDictionary.class] && [session[RXNS(RXN_137)] isEqual:focused[RXNS(RXN_137)]])
+        id session = w[RXNS(RXN_139)];
+        if ([session isKindOfClass:NSDictionary.class] && [session[RXNS(RXN_140)] isEqual:focused[RXNS(RXN_140)]])
             keep = w;
     }
     NSData* one = json_data(@[keep], 0);
     if (!one)
         return;
-    [d setObject:one forKey:RXNS(RXN_167)];
+    [d setObject:one forKey:RXNS(RXN_173)];
     rexui_log([NSString stringWithFormat:@"commands: reopening 1 of Rex's %lu windows", (unsigned long)all.count]);
 }
 
@@ -163,7 +163,7 @@ static bool other_window(NSWindow* w) {
         return false;
     if (![NSStringFromClass(w.class) hasPrefix:@"SwiftUI."])
         return false;
-    return ![w.identifier hasPrefix:RXNS(RXN_136)] && !workspace_window(w) && !is_settings_window(w);
+    return ![w.identifier hasPrefix:RXNS(RXN_139)] && !workspace_window(w) && !is_settings_window(w);
 }
 
 static NSString* command_of(NSWindow* w) {
@@ -579,7 +579,7 @@ static void run_rex_action(NSString* action, NSDictionary* args = nil) {
     NSString* block = nil;
     if (block_action) {
         id b = args[@"block"];
-        block = [b isKindOfClass:NSString.class] && [b length] ? b : panes_last_block()[@"block"];
+        block = [b isKindOfClass:NSString.class] && [b length] ? b : panes_last_block()[@"block"] ?: context_quick_block();
     }
     dispatch_async(g_actions, ^{
         NSString* client = block_action ? nil : app_client();
@@ -774,13 +774,13 @@ void sidebar_off(void) {
     if (g_config.rex_sidebar || g_sidebar_putting_back)
         return;
     NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
-    if (![[d stringForKey:RXNS(RXN_179)] isEqualToString:@"vertical"])
+    if (![[d stringForKey:RXNS(RXN_188)] isEqualToString:@"vertical"])
         return;
     static double failed_at = -1e9;
     if (now() - failed_at < 5)
         return;
     g_sidebar_putting_back = true;
-    if (![d boolForKey:RXNS(RXN_180)])
+    if (![d boolForKey:RXNS(RXN_189)])
         if (NSMenuItem* it = view_item(@[@"Hide Sidebar", @"Toggle Sidebar"]))
             [it.menu performActionForItemAtIndex:[it.menu indexOfItem:it]];
     bool above = rex_menu(@[@"View", @"Customize View", @"Toolbar Layout", @"Above"])
@@ -827,6 +827,8 @@ static void hook_send_event(NSApplication* self, SEL sel, NSEvent* e) {
         }
         return;
     }
+    if (e.type == NSEventTypeKeyDown && !(e = keymap_event(e)))
+        return;
     if (g_still_until > 0) {
         const NSPoint at = NSEvent.mouseLocation;
         if (CACurrentMediaTime() > g_still_until

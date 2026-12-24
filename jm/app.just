@@ -1,14 +1,15 @@
 set working-directory := '../'
 
-rex := "/Applications/Rex Beta.app"
+rex := `src/cli/rexapp.sh || true`
 app := env("HOME") / "Applications/Rex UI.app"
 build := justfile_directory() / ".." / "build"
 
-[doc("~/Applications/Rex UI.app: an ad-hoc re-signed copy of Rex that loads build/rexui.dylib (Rex itself is untouched). Again after every Rex update")]
+[doc("~/Applications/Rex UI.app: a re-signed copy of Rex that loads build/rexui.dylib (Rex itself is untouched). Again after every Rex update")]
 install:
     #!/usr/bin/env bash
     set -euo pipefail
     build=$(cd build && pwd)
+    [ -d "{{rex}}" ] || { echo "app: no Rex in /Applications (Rex.app or Rex Beta.app)"; exit 1; }
     rm -rf "{{app}}"
     ditto "{{rex}}" "{{app}}"
     plist="{{app}}/Contents/Info.plist"
@@ -24,7 +25,7 @@ install:
         cp build/AppIcon.icns "{{app}}/Contents/Resources/rexui.icns"
         /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" -c "Set :CFBundleIconFile rexui" "$plist" 2>/dev/null || true
     fi
-    codesign --force --deep --sign - "{{app}}"
+    src/cli/sign.sh "{{app}}"
     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "{{app}}"
     mdimport "{{app}}" 2>/dev/null || true
     echo "installed {{app}}"
@@ -37,7 +38,8 @@ icon picture:
     if pgrep -qf "Rex UI.app/Contents/MacOS/"; then echo "icon: quit Rex UI first (just app::quit)"; exit 1; fi
     if [ "{{picture}}" = rex ]; then
         rm -f build/AppIcon.icns "{{app}}/Contents/Resources/rexui.icns"
-        /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile 'App Icon Beta'" -c "Add :CFBundleIconName string 'App Icon Beta'" "$plist" 2>/dev/null || true
+        name=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIconFile" "{{rex}}/Contents/Info.plist" 2>/dev/null || echo "App Icon")
+        /usr/libexec/PlistBuddy -c "Set :CFBundleIconFile '$name'" -c "Add :CFBundleIconName string '$name'" "$plist" 2>/dev/null || true
     else
         src=$(cd "$(dirname "{{picture}}")" && pwd)/$(basename "{{picture}}")
         mkdir -p build
@@ -56,7 +58,7 @@ icon picture:
         cp build/AppIcon.icns "{{app}}/Contents/Resources/rexui.icns"
         /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" -c "Set :CFBundleIconFile rexui" "$plist" 2>/dev/null || true
     fi
-    codesign --force --deep --sign - "{{app}}"
+    src/cli/sign.sh "{{app}}"
     touch "{{app}}"
     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "{{app}}"
     echo "icon: {{picture}} (the Dock follows at the next launch, or at once with app_icon)"
@@ -69,13 +71,23 @@ launch:
 quit:
     -osascript -e 'tell application "{{app}}" to quit'
 
-[doc("Quit, start again, and give the keyboard back to Ghostty")]
+[doc("Quit, start again, and give the keyboard back to the app that was in front")]
 relaunch:
-    -osascript -e 'tell application "{{app}}" to quit'
+    #!/usr/bin/env bash
+    set -uo pipefail
+    front=$(lsappinfo info -only bundleid "$(lsappinfo front)" 2>/dev/null | sed -n 's/.*"CFBundleIdentifier"="\(.*\)"/\1/p')
+    osascript -e 'tell application "{{app}}" to quit' || true
     for i in $(seq 50); do pgrep -qf "Rex UI.app/Contents/MacOS/" || break; sleep 0.1; done
-    for i in $(seq 25); do open -a "{{app}}" 2>/dev/null && exit 0; sleep 0.2; done; open -a "{{app}}"
-    sleep 1
-    -osascript -e 'tell application "Ghostty" to activate'
+    opened=false
+    for i in $(seq 25); do open -a "{{app}}" 2>/dev/null && { opened=true; break; }; sleep 0.2; done
+    $opened || open -a "{{app}}" || exit 1
+    case "$front" in
+        "" | com.superlogical.rex) ;;
+        *)
+            sleep 1
+            [ -n "$(lsappinfo find bundleid="$front")" ] && osascript -e "tell application id \"$front\" to activate" || true
+            ;;
+    esac
 
 [doc("Follow ~/Library/Logs/rexui.log")]
 log:

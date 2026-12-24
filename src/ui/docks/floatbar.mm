@@ -259,8 +259,7 @@ void place_float_bar(RXSlot* slot, NSView* chrome) {
     if (!NSEqualRects(f.frame, fr))
         f.frame = fr;
     layout_bar(slot, f, NSMakeRect(kFlare + kGrowRoom, 2, MAX(0, W - 2 * kFlare - 2 * kGrowRoom), H - 2));
-    f.fill.fillColor =
-        (parse_color(str((slot.lead ?: slot.members.firstObject).root, @"barColor", @"")) ?: g_theme.bg).CGColor;
+    f.fill.fillColor = bar_fill(slot).CGColor;
     set_target(f, chrome);
     draw(f);
 }

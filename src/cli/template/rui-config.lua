@@ -7,6 +7,7 @@ return {
 
     traffic_lights = false,
     tab_bar = false,
+    keyboard_layout = "dvorak.json",
     pane_buttons = true,
     pane_scroll = "smooth",
     pane_scroll_lines = 3,

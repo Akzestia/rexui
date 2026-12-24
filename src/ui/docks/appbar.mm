@@ -212,19 +212,21 @@ static CALayer* make_ghost(RXTile* t, NSView* chrome) {
     return ghost;
 }
 
+static constexpr double kQuicker = 1.35;
 struct Spring {
     double mass, stiffness, damping, settle, lands;
 };
 static Spring rex_spring(void) {
     double s[3] = {1, 520, 46};
     rex_easing_spring(s);
+    s[1] *= kQuicker * kQuicker, s[2] *= kQuicker;
     CASpringAnimation* probe = [CASpringAnimation animation];
     probe.mass = s[0], probe.stiffness = s[1], probe.damping = s[2];
     double settle = MIN(probe.settlingDuration, 0.8);
     return {s[0], s[1], s[2], settle, settle * 0.7};
 }
 
-static void grow_into(CALayer* ghost, CGRect to, CGColorRef bg, CGFloat radius, Spring sp) {
+static void grow_into(CALayer* ghost, CGRect to, CGColorRef bg, CGFloat radius, Spring sp, bool hold = false) {
     CALayer* face = ghost.sublayers.firstObject;
     CASpringAnimation* (^grow)(NSString*, id) = ^(NSString* key, id was) {
         CASpringAnimation* a = [CASpringAnimation animationWithKeyPath:key];
@@ -268,12 +270,85 @@ static void grow_into(CALayer* ghost, CGRect to, CGColorRef bg, CGFloat radius, 
     [ghost addAnimation:ease(@"backgroundColor", c0, (__bridge id)bg, 0, sp.settle * 0.6) forKey:@"fly.colour"];
     [face addAnimation:ease(@"transform.scale", @(sc), @(1.6 * sc), 0, sp.settle * 0.6) forKey:@"fly.scale"];
     [face addAnimation:ease(@"opacity", @1, @0, sp.settle * 0.15, sp.settle * 0.4) forKey:@"fly.fade"];
-    [ghost addAnimation:ease(@"opacity", @1, @0, sp.lands, 0.2) forKey:@"fly.land"];
+    if (!hold)
+        [ghost addAnimation:ease(@"opacity", @1, @0, sp.lands, 0.2) forKey:@"fly.land"];
     [CATransaction commit];
+    if (hold)
+        return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((sp.lands + 0.25) * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
                        [ghost removeFromSuperlayer];
                    });
+}
+
+static constexpr double kRevealMs = 90;
+static constexpr double kNearly = 0.11;
+static void ghost_done(CALayer* ghost) {
+    if (!ghost.superlayer)
+        return;
+    CABasicAnimation* a = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    a.fromValue = @(((CALayer*)ghost.presentationLayer ?: ghost).opacity), a.toValue = @0;
+    a.duration = kRevealMs / 1000;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    ghost.opacity = 0;
+    [ghost addAnimation:a forKey:@"fly.land"];
+    [CATransaction commit];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kRevealMs / 1000 + 0.05) * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                       [ghost removeFromSuperlayer];
+                   });
+}
+
+static constexpr double kGhostWaits = 2.5;
+
+static void grow_on(CALayer* ghost, CGRect to, Spring sp) {
+    CALayer *face = ghost.sublayers.firstObject, *now = ghost.presentationLayer ?: ghost,
+            *fnow = (CALayer*)face.presentationLayer ?: face;
+    const CGPoint p = now.position, f = fnow.position;
+    const CGRect b = now.bounds;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    ghost.position = CGPointMake(CGRectGetMidX(to), CGRectGetMidY(to));
+    ghost.bounds = CGRectMake(0, 0, to.size.width, to.size.height);
+    face.position = CGPointMake(to.size.width / 2, to.size.height / 2);
+    auto spring = [&](CALayer* l, NSString* path, NSString* key, NSValue* was) {
+        CASpringAnimation* a = [CASpringAnimation animationWithKeyPath:path];
+        a.mass = sp.mass, a.stiffness = sp.stiffness, a.damping = sp.damping;
+        a.fromValue = was;
+        a.duration = a.settlingDuration;
+        [l addAnimation:a forKey:key];
+    };
+    spring(ghost, @"position", @"fly.position", [NSValue valueWithPoint:p]);
+    spring(ghost, @"bounds", @"fly.bounds", [NSValue valueWithRect:b]);
+    spring(face, @"position", @"fly.position", [NSValue valueWithPoint:f]);
+    [CATransaction commit];
+}
+
+static void ghost_waits(CALayer* ghost, NSView* chrome, NSString* path, NSRect at, NSString* (^made)(void), bool split,
+                        Spring sp, CFTimeInterval lands, CFTimeInterval until) {
+    if (!ghost.superlayer)
+        return;
+    const CFTimeInterval now = CACurrentMediaTime();
+    const NSRect is = split ? motion_arrived() : pane_rect_now(made());
+    if (is.size.width > 1 && is.size.height > 1 && now < until
+        && (fabs(is.origin.x - at.origin.x) > 0.5 || fabs(is.origin.y - at.origin.y) > 0.5
+            || fabs(is.size.width - at.size.width) > 0.5 || fabs(is.size.height - at.size.height) > 0.5)) {
+        grow_on(ghost, NSRectToCGRect([chrome convertRect:is fromView:nil]), sp);
+        at = is, lands = now + kNearly;
+    }
+    if (now < until
+        && (now < lands || !panes_file_shown(made(), path) || (split && !room_settled() && now < lands + 0.7)))
+        return dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 120), dispatch_get_main_queue(), ^{
+            ghost_waits(ghost, chrome, path, at, made, split, sp, lands, until);
+        });
+    rexui_log([NSString stringWithFormat:@"app bar: an icon grew into %@ in %.0f ms, its pane %@%@",
+                                         NSStringFromRect(at), (now - until + kGhostWaits) * 1000,
+                                         is.size.width > 1 ? NSStringFromRect(is) : @"not seen",
+                                         now < until ? @"" : @" (its file didn't come in time)"]);
+    if (split)
+        motion_arrival_done();
+    ghost_done(ghost);
 }
 
 static CGColorRef landing_colour(RXDoc* d, CALayer* ghost) {
@@ -295,8 +370,9 @@ static void fly(RXTile* t, RXSlot* slot) {
     dispatch_async(dispatch_get_main_queue(), ^{
         RXDoc* d = active_member(slot);
         RXDockView* dv = d.root.host.window ? d.root.host : slot.view;
-        CGRect to =
-            dv.window ? NSRectToCGRect([dv convertRect:dv.bounds toView:chrome]) : NSRectToCGRect(slot.view.frame);
+        CGRect to = CGRectMake(0, 0, dv.bounds.size.width, dv.bounds.size.height);
+        for (RXLayerHost* h = dv; h; h = [h.superview isKindOfClass:RXLayerHost.class] ? h.superview : nil)
+            to = CGRectOffset(to, h.frame.origin.x, h.frame.origin.y);
         if (to.size.width < 2 || to.size.height < 2) {
             [ghost removeFromSuperlayer];
             return;
@@ -334,6 +410,11 @@ static void stop_carry_monitor(void) {
 }
 static void carry_monitor(RXAppBar* bar) {
     g_carrying = bar;
+}
+
+void bar_carry_flags(void) {
+    if (g_carrying.torn)
+        pane_target_aim(NSEvent.mouseLocation);
 }
 
 bool bar_carry_event(NSEvent* e) {
@@ -451,7 +532,7 @@ static void send_home(CALayer* ghost, RXTile* t, NSView* chrome) {
 
 static void untear(RXAppBar* bar, RXTile* t) {
     bar.torn = false;
-    pane_target_end();
+    pane_target_end(false);
     CALayer* ghost = bar.carried;
     bar.carried = nil;
     send_home(ghost, t, chrome_for(bar.slot));
@@ -479,7 +560,10 @@ static void drop_torn(RXAppBar* bar, RXTile* t) {
         undim(t);
         return;
     }
+    const NSRect pane = [at[@"pane"] rectValue];
+    __block NSString* made = nil;
     if ([zone isEqualToString:@"center"]) {
+        made = block;
         if (!ui_pane_here(path, block, g_session_id, nil)) {
             send_home(ghost, t, chrome);
             undim(t);
@@ -488,19 +572,36 @@ static void drop_torn(RXAppBar* bar, RXTile* t) {
     } else {
         bool across = [zone isEqualToString:@"left"] || [zone isEqualToString:@"right"];
         bool before = [zone isEqualToString:@"left"] || [zone isEqualToString:@"top"];
-        ui_open_pane(path, @{
-            @"direction": across ? @"horizontal" : @"vertical",
-            @"side": before ? @"before" : @"after",
-            @"anchor": block
-        });
+        motion_arrival([at[@"anchor"] rectValue], 3);
+        ui_open_pane(
+            path,
+            @{
+                @"direction": across ? @"horizontal" : @"vertical",
+                @"side": before ? @"before" : @"after",
+                @"anchor": block
+            },
+            ^{
+                motion_arrival_done(), ghost_done(ghost);
+            },
+            ^(NSString* b) {
+                made = b;
+            });
     }
     bounce(t);
     undim(t);
-    CGRect to = chrome.window ? NSRectToCGRect([chrome convertRect:[at[@"rect"] rectValue] fromView:nil]) : CGRectZero;
+    CGRect to = chrome.window ? NSRectToCGRect([chrome convertRect:pane fromView:nil]) : CGRectZero;
     if (!ghost || to.size.width < 2 || to.size.height < 2)
         return (void)[ghost removeFromSuperlayer];
     ghost.sublayers.firstObject.cornerRadius = 0;
-    grow_into(ghost, to, landing_colour(d, ghost), [at[@"radius"] doubleValue], rex_spring());
+    Spring sp = rex_spring();
+    grow_into(ghost, to, landing_colour(d, ghost), [at[@"paneRadius"] doubleValue], sp, true);
+    const CFTimeInterval now = CACurrentMediaTime();
+    ghost_waits(
+        ghost, chrome, path, pane,
+        ^{
+            return made;
+        },
+        ![zone isEqualToString:@"center"], sp, now + kNearly, now + kGhostWaits);
 }
 
 static void raise(RXSlot* slot, bool on) {
@@ -703,6 +804,11 @@ static uint64_t sig_num(uint64_t h, double d) {
     memcpy(&bits, &d, sizeof bits);
     return (h ^ bits) * 1099511628211ull;
 }
+NSColor* bar_fill(RXSlot* slot) {
+    RXNode* r = (slot.lead ?: slot.members.firstObject).root;
+    return (is_float_bar(slot) ? parse_color(str(r, P::barColor, @"")) : nil) ?: g_theme.bg;
+}
+
 void build_bar(RXSlot* slot) {
     uint64_t sig = 1469598103934665603ull;
     for (RXDoc* d in slot.members) {
@@ -726,8 +832,10 @@ void build_bar(RXSlot* slot) {
     NSString *tile_shape = first_set(@"tileShape"), *pill_shape = first_set(@"barShape");
     NSString *tile_fill_s = first_set(@"tileFill"), *tile_active_s = first_set(@"tileActive"),
              *active_ink_s = first_set(@"tileActiveInk");
-    sig = sig_num(sig, g_theme.dark), sig = sig_str(sig, engine ?: @""), sig = sig_str(sig, search_color),
-    sig = sig_num(sig, bar_radius);
+    NSColor* under = bar_fill(slot);
+    const bool dark = is_dark(under);
+    sig = sig_num(sig, g_theme.dark), sig = sig_num(sig, dark), sig = sig_str(sig, engine ?: @""),
+    sig = sig_str(sig, search_color), sig = sig_num(sig, bar_radius);
     for (NSString* x in @[tile_shape, pill_shape, tile_fill_s, tile_active_s, active_ink_s])
         sig = sig_str(sig, x);
     RXAppBar* bar = slot.bar;
@@ -747,11 +855,11 @@ void build_bar(RXSlot* slot) {
     }
     bar.signature = sig;
     bar.laid_out = nil;
-    NSColor* fg = g_theme.fg;
+    NSColor* fg = ink_on(under);
     bar.pill_radius = MAX(0, bar_radius);
     bar.pill_shape = pill_shape;
     bar.pill.cornerRadius = pill_shape.length ? 0 : bar.pill_radius;
-    CGColorRef pill_bg = [fg colorWithAlphaComponent:g_theme.dark ? 0.07 : 0.06].CGColor,
+    CGColorRef pill_bg = [fg colorWithAlphaComponent:dark ? 0.07 : 0.06].CGColor,
                pill_edge = [fg colorWithAlphaComponent:0.12].CGColor;
     if (pill_shape.length) {
         if (!bar.pill_fill) {
@@ -780,7 +888,7 @@ void build_bar(RXSlot* slot) {
     bar.dragging = false;
     if (bar.torn) {
         bar.torn = false;
-        pane_target_end();
+        pane_target_end(false);
     }
     [bar.carried removeFromSuperlayer];
     bar.carried = nil;

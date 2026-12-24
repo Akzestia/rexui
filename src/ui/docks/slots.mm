@@ -235,6 +235,15 @@ static NSArray<RXSlot*>* slots(void) {
             slot.progress = 0;
         slot.lead = members[key].firstObject;
         slot.members = is_group(slot) ? in_bar_order(slot, members[key]) : members[key];
+        if (slot.coming) {
+            for (RXDoc* d in slot.members)
+                if ([d.path isEqualToString:slot.coming])
+                    slot.active = d.path, slot.shown = true, slot.coming = nil;
+            if (!slot.coming)
+                save_slot(slot);
+            else if (CACurrentMediaTime() - slot.coming_at > 5)
+                slot.coming = nil;
+        }
         if (!active_member(slot) || ![slot.active isEqualToString:active_member(slot).path]) {
             slot.active = active_member(slot).path;
         }
@@ -287,6 +296,7 @@ static CGFloat place_slot(RXSlot* slot, NSView* chrome, NSRect area, CGFloat bef
         slot.progress = target;
     } else if (melts && target != slot.target) {
         [slot.slide cancel];
+        chrome_dock_slides();
         chrome_glide_panes(ms, nullptr);
         double melt_ms = MAX(ms * 2.5, 450);
         if (target <= 0 && !v.hidden && v.window) {
@@ -322,6 +332,7 @@ static CGFloat place_slot(RXSlot* slot, NSView* chrome, NSRect area, CGFloat bef
             from = MAX(0, MIN(1, 1 - MAX(fabs(t.tx), fabs(t.ty)) / slot.travel));
         }
         double slide_ms = ms * fabs(target - from);
+        chrome_dock_slides();
         chrome_glide_panes(slide_ms, nullptr);
         slot.slide_from = from;
         slot.slide_ms = slide_ms;

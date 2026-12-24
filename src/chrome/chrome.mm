@@ -207,9 +207,11 @@ __attribute__((constructor)) static void rexui_init(void) {
     swizzle([NSWindow class], @selector(setBackgroundColor:), (IMP)hook_window_set_background,
             (IMP*)&orig_window_set_background);
     install_command_hooks();
+    quick_terminal_init();
     notices_init();
     files_init();
     icon_init();
+    updates_init();
     links_init();
     Class attachment = [[MTLRenderPassDescriptor renderPassDescriptor].colorAttachments[0] class];
     swizzle(attachment, @selector(setClearColor:), (IMP)hook_set_clear, (IMP*)&orig_set_clear);

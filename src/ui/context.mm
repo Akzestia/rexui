@@ -20,7 +20,7 @@ static NSArray<RXNode*>* takers(void) {
 }
 
 static Class surface_cls(void) {
-    static Class c = NSClassFromString(RXNS(RXN_165)) ?: NSClassFromString(RXNS(RXN_164));
+    static Class c = NSClassFromString(RXNS(RXN_171)) ?: NSClassFromString(RXNS(RXN_170));
     return c;
 }
 
@@ -70,8 +70,12 @@ bool context_right_click(NSEvent* e) {
     g_context_at = e.locationInWindow;
     g_swallow_up = true;
     [v.window makeFirstResponder:v];
-    NSDictionary* ctx = @{@"hasSelection": @((state & 2) != 0), @"block": panes_last_block() ?: @{}};
+    NSDictionary* block = panes_last_block() ?: @{};
+    if (is_quick_terminal(ew))
+        block = pane_styles_loaded() && is_styled_window(ew) ? @{@"block": kQuickPane} : @{};
+    NSDictionary* ctx = @{@"hasSelection": @((state & 2) != 0), @"block": block};
     for (RXNode* n in ns) {
+        drawer_in(n, is_quick_terminal(ew) ? ew : nil);
         doc_call(n.doc, @"setContext", @[ctx]);
         n.commanded = @"context.menu";
         if (flag(n, P::open, false))
@@ -80,6 +84,19 @@ bool context_right_click(NSEvent* e) {
         doc_call(n.doc, @"emit", @[@(n.uid), @"commanded", @[@"context.menu"]]);
     }
     return true;
+}
+
+NSString* context_quick_block(void) {
+    NSView* v = g_surface;
+    if (!v.window.isKeyWindow || !is_quick_terminal(v.window))
+        return nil;
+    NSView* chrome = chrome_of(v.window);
+    void* raw = chrome ? rex_panes((__bridge const void*)chrome) : nullptr;
+    NSDictionary<NSString*, NSView*>* panes = raw ? (__bridge_transfer NSDictionary*)raw : nil;
+    for (NSString* block in panes)
+        if ([v isDescendantOf:panes[block]])
+            return block;
+    return nil;
 }
 
 bool context_terminal(NSString* what) {

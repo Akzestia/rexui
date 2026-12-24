@@ -17,8 +17,11 @@ static NSString* g_glass;
 static void (*orig_add)(id, SEL, UNNotificationRequest*, void (^)(NSError*));
 static void (*orig_badge)(id, SEL, NSString*);
 
+static bool muted(void) {
+    return !g_config.rex_messages || [g_config.notifications isEqualToString:@"off"];
+}
 static bool taking(void) {
-    return [g_config.notifications isEqualToString:@"rexui"];
+    return muted() || [g_config.notifications isEqualToString:@"rexui"];
 }
 
 static NSDictionary* state(void) {
@@ -84,7 +87,7 @@ static bool play(NSString* s) {
 static void sync_rex_sounds(void) {
     static NSUserDefaults* ours = [[NSUserDefaults alloc] initWithSuiteName:rexui_suite()];
     NSUserDefaults* rex = NSUserDefaults.standardUserDefaults;
-    NSString *key = RXNS(RXN_168), *saved = [@"notices: Rex's " stringByAppendingString:RXNS(RXN_186)];
+    NSString *key = RXNS(RXN_174), *saved = [@"notices: Rex's " stringByAppendingString:RXNS(RXN_195)];
     if (taking()) {
         if (![ours objectForKey:saved])
             [ours setObject:[rex objectForKey:key] ?: @"default" forKey:saved];
@@ -140,13 +143,15 @@ static bool delegated(void) {
 }
 
 static NSString* default_way(void) {
-    return taking() ? @"docks" : @"rex";
+    return muted() ? @"drop" : taking() ? @"docks" : @"rex";
 }
 
 static NSString* ask(NSMutableDictionary* n, NSDictionary** change) {
     *change = nil;
     if (!NSThread.isMainThread)
         return default_way();
+    if (muted())
+        return @"drop";
     NSDictionary* copy = [n copy];
     for (RXDoc* d in [g_docs copy]) {
         if (!d.notice_delegate || !d.ctx)
@@ -230,6 +235,11 @@ static bool system_too(bool docks) {
 static void hook_add(id self, SEL sel, UNNotificationRequest* req, void (^done)(NSError*)) {
     if ([req.identifier hasPrefix:@"rexui."])
         return orig_add(self, sel, req, done);
+    if (muted()) {
+        if (done)
+            done(nil);
+        return;
+    }
     UNNotificationContent* c = req.content;
     NSMutableDictionary* n = [@{
         @"source": source_of(req.identifier ?: @""),
@@ -333,7 +343,7 @@ static bool host_shows(void) {
         return false;
     if (g_showing_ours)
         return true;
-    if (!delegated())
+    if (!delegated() || muted())
         return !taking();
     if (g_glass_pending || !g_glass)
         return false;
@@ -435,7 +445,7 @@ static void remote_tick(void) {
     if (NSDictionary* g = g_glass ? find([@"glass:" stringByAppendingString:g_glass]) : nil)
         if ([g[@"title"] isEqualToString:text] || [g[@"body"] isEqualToString:text])
             return;
-    if ([g_way[g_glass ?: @""] isEqualToString:@"drop"])
+    if (muted() || [g_way[g_glass ?: @""] isEqualToString:@"drop"])
         return;
     add([@{@"source": @"remote", @"title": text, @"body": @"", @"to": g_way[g_glass ?: @""] ?: default_way()}
         mutableCopy]);
@@ -610,12 +620,14 @@ id notices_native(NSString* op, NSDictionary* a) {
 void notices_config_changed(void) {
     static NSString* was;
     sync_rex_sounds();
-    if (!was || ![was isEqualToString:g_config.notifications]) {
+    NSString* now = [NSString stringWithFormat:@"%@ %d", g_config.notifications, g_config.rex_messages];
+    if (!was || ![was isEqualToString:now]) {
         if (was)
-            rexui_log([NSString
-                stringWithFormat:@"notices: %@",
-                                 taking() ? @"rexui shows Rex's notifications" : @"Rex shows its own notifications"]);
-        was = g_config.notifications;
+            rexui_log([NSString stringWithFormat:@"notices: %@",
+                                                 muted()        ? @"Rex's notifications off"
+                                                     : taking() ? @"rexui shows Rex's notifications"
+                                                                : @"Rex shows its own notifications"]);
+        was = now;
         if (orig_badge)
             apply_badge();
         hold_host();
@@ -623,7 +635,18 @@ void notices_config_changed(void) {
     }
 }
 
+static void (*orig_pane_host_added)(NSView*, SEL, NSView*);
+static void hook_pane_host_added(NSView* self, SEL sel, NSView* sub) {
+    orig_pane_host_added(self, sel, sub);
+    if (!g_config.rex_messages && sub && [NSStringFromClass(sub.class) hasSuffix:RXNS(RXN_154)])
+        sub.hidden = YES;
+}
+
 void notices_init(void) {
+    if (Class host = NSClassFromString(RXNS(RXN_153)))
+        swizzle(host, @selector(didAddSubview:), (IMP)hook_pane_host_added, (IMP*)&orig_pane_host_added);
+    else
+        rexui_log(@"notices: Rex's pane host view not found: its messages over the panes show");
     if (Class un = NSClassFromString(@"UNUserNotificationCenter"))
         swizzle(un, @selector(addNotificationRequest:withCompletionHandler:), (IMP)hook_add, (IMP*)&orig_add);
     swizzle([NSDockTile class], @selector(setBadgeLabel:), (IMP)hook_badge, (IMP*)&orig_badge);

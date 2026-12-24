@@ -30,22 +30,33 @@ enum Reads {
     static func layout() -> [String: Any] {
         guard let wm = windowModel(), let lm = activeArrangement(wm) else { return [:] }
         var f: [String: Any] = [:]
-        let want: Set<String> = [rxs(RXN_050), rxs(RXN_051), rxs(RXN_052), rxs(RXN_053), rxs(RXN_049)]
+        let want: Set<String> = [rxs(RXN_051), rxs(RXN_050), rxs(RXN_054), rxs(RXN_055), rxs(RXN_056), rxs(RXN_049)]
         for c in Mirror(reflecting: lm).children {
             if let l = c.label, want.contains(l) { f[l] = c.value }
-            if f.count == want.count { break }
+            if f.count == want.count - 1 { break }
         }
         return [
-            "zoomed": Activity.raw(f[rxs(RXN_050)]),
-            "busy": ((f[rxs(RXN_051)] as? Int) ?? 0) > 0,
-            "failure": (unwrap(f[rxs(RXN_052)]) as? String) ?? "",
-            "arriving": block(in: f[rxs(RXN_053)]),
+            "zoomed": zoomed(f),
+            "busy": ((f[rxs(RXN_054)] as? Int) ?? 0) > 0,
+            "failure": (unwrap(f[rxs(RXN_055)]) as? String) ?? "",
+            "arriving": block(in: f[rxs(RXN_056)]),
             "focused": Activity.raw(f[rxs(RXN_049)]),
         ]
     }
 
+    private static func zoomed(_ f: [String: Any]) -> String {
+        guard let z = f[rxs(RXN_051)] else { return Activity.raw(f[rxs(RXN_050)]) }
+        var tiled: Any? = nil
+        var floating: Any? = nil
+        for c in Mirror(reflecting: z).children {
+            if c.label == rxs(RXN_052) { tiled = c.value } else if c.label == rxs(RXN_053) { floating = c.value }
+        }
+        let t = Activity.raw(tiled)
+        return t.isEmpty ? Activity.raw(floating) : t
+    }
+
     static func hoveredLink(_ surface: NSView) -> String? {
-        guard let h = unwrap(field(surface, rxs(RXN_054))), let uri = field(h, rxs(RXN_055)) as? String, !uri.isEmpty
+        guard let h = unwrap(field(surface, rxs(RXN_057))), let uri = field(h, rxs(RXN_058)) as? String, !uri.isEmpty
         else { return nil }
         return uri
     }
@@ -55,7 +66,7 @@ enum Reads {
     static func hintsRevealed() -> Int {
         if hints == nil, !hintsLooked {
             hintsLooked = true
-            for n in [rxs(RXN_150), rxs(RXN_151)]
+            for n in [rxs(RXN_155), rxs(RXN_156)]
             where NSClassFromString(n) != nil {
                 hints = heapObjects(n).first
                 if hints != nil { break }
@@ -63,7 +74,7 @@ enum Reads {
             if hints == nil { rexLog("keys: Rex's tab shortcut hint monitor not found (keys.hints stays false)") }
         }
         guard let m = hints else { return -1 }
-        return unwrap(field(m, rxs(RXN_056))) != nil ? 1 : 0
+        return unwrap(field(m, rxs(RXN_059))) != nil ? 1 : 0
     }
 
     private static weak var animSettings: AnyObject?
@@ -72,7 +83,7 @@ enum Reads {
         if let s = animSettings { return s }
         if !animLooked {
             animLooked = true
-            for n in [rxs(RXN_152), rxs(RXN_153)]
+            for n in [rxs(RXN_157), rxs(RXN_158)]
             where NSClassFromString(n) != nil {
                 if let o = heapObjects(n).first {
                     animSettings = o
@@ -81,8 +92,8 @@ enum Reads {
             }
         }
         for w in NSApp.windows {
-            guard let c = w.contentView, let chrome = chrome(c.superview ?? c, 0), let sb = field(chrome, rxs(RXN_141)),
-                let s = unwrap(field(sb, rxs(RXN_057))), type(of: s) is AnyClass
+            guard let c = w.contentView, let chrome = chrome(c.superview ?? c, 0), let sb = field(chrome, rxs(RXN_144)),
+                let s = unwrap(field(sb, rxs(RXN_060))), type(of: s) is AnyClass
             else { continue }
             return s as AnyObject
         }
@@ -97,7 +108,7 @@ enum Reads {
     }
 
     static func timeScale(_ set: Double?) -> Double {
-        guard let s = motion(), let off = classFieldOffset(s, rxs(RXN_058)) else { return -1 }
+        guard let s = motion(), let off = classFieldOffset(s, rxs(RXN_061)) else { return -1 }
         let p = UnsafeMutableRawPointer(Unmanaged.passUnretained(s).toOpaque()) + off
         if let v = set {
             p.storeBytes(of: v > 0 ? v : 0, as: Double.self)
@@ -106,72 +117,72 @@ enum Reads {
         return p.load(fromByteOffset: 8, as: UInt8.self) == 0 ? p.load(as: Double.self) : 0
     }
 
-    private static func hub() -> Any? { RexApp.object(rxs(RXN_139)).flatMap { field($0, rxs(RXN_059)) } }
+    private static func hub() -> Any? { RexApp.object(rxs(RXN_142)).flatMap { field($0, rxs(RXN_062)) } }
 
     static func keymap() -> [[String: Any]] {
         guard let hub = hub() else { return [] }
         var titles: [String: (String, String)] = [:]
-        if let kc = unwrap(field(hub, rxs(RXN_060))), let acts = field(kc, rxs(RXN_037)) {
+        if let kc = unwrap(field(hub, rxs(RXN_063))), let acts = field(kc, rxs(RXN_037)) {
             for a in Mirror(reflecting: acts).children {
                 titles[Activity.raw(field(a.value, rxs(RXN_014)))] = (
                     (field(a.value, rxs(RXN_015)) as? String) ?? "",
-                    (unwrap(field(a.value, rxs(RXN_061))) as? String) ?? ""
+                    (unwrap(field(a.value, rxs(RXN_064))) as? String) ?? ""
                 )
             }
         }
         var out: [[String: Any]] = []
-        guard let servers = field(hub, rxs(RXN_062)), let s = Mirror(reflecting: servers).children.first?.value,
-            let km = unwrap(field(s, rxs(RXN_063))), let reply = field(km, rxs(RXN_064)),
-            let keymap = field(reply, rxs(RXN_065)),
-            let bindings = field(keymap, rxs(RXN_066))
+        guard let servers = field(hub, rxs(RXN_065)), let s = Mirror(reflecting: servers).children.first?.value,
+            let km = unwrap(field(s, rxs(RXN_066))), let reply = field(km, rxs(RXN_067)),
+            let keymap = field(reply, rxs(RXN_068)),
+            let bindings = field(keymap, rxs(RXN_069))
         else { return out }
         for b in Mirror(reflecting: bindings).children {
             let keys =
-                field(b.value, rxs(RXN_067)).map {
+                field(b.value, rxs(RXN_070)).map {
                     Mirror(reflecting: $0).children.map { String(describing: $0.value) }
                 } ?? []
-            let inv = field(b.value, rxs(RXN_068))
-            let action = Activity.raw(inv.flatMap { field($0, rxs(RXN_069)) })
-            let data = inv.flatMap { unwrap(field($0, rxs(RXN_200))) }.flatMap { field($0, rxs(RXN_201)) } as? Data
+            let inv = field(b.value, rxs(RXN_071))
+            let action = Activity.raw(inv.flatMap { field($0, rxs(RXN_072)) })
+            let data = inv.flatMap { unwrap(field($0, rxs(RXN_209))) }.flatMap { field($0, rxs(RXN_210)) } as? Data
             let args = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
             let t = titles[action]
             out.append([
                 "keys": keys, "action": action, "args": args, "title": t?.0 ?? "", "category": t?.1 ?? "",
-                "source": (unwrap(field(b.value, rxs(RXN_134))) as? String) ?? "",
-                "mode": (unwrap(field(b.value, rxs(RXN_070))) as? String) ?? "",
+                "source": (unwrap(field(b.value, rxs(RXN_137))) as? String) ?? "",
+                "mode": (unwrap(field(b.value, rxs(RXN_073))) as? String) ?? "",
             ])
         }
         return out
     }
 
     static func hosts() -> [[String: Any]] {
-        guard let hub = hub(), let servers = field(hub, rxs(RXN_062)) else { return [] }
-        let home = Activity.raw(unwrap(field(hub, rxs(RXN_071))).flatMap { field($0, rxs(RXN_000)) })
+        guard let hub = hub(), let servers = field(hub, rxs(RXN_065)) else { return [] }
+        let home = Activity.raw(unwrap(field(hub, rxs(RXN_074))).flatMap { field($0, rxs(RXN_000)) })
         return Mirror(reflecting: servers).children.map { c in
             let id = (field(c.value, rxs(RXN_004)).flatMap { field($0, rxs(RXN_000)) }).map { "\($0)" } ?? ""
-            let version = unwrap(field(c.value, rxs(RXN_072))).flatMap { field($0, rxs(RXN_073)) } as? String ?? ""
+            let version = unwrap(field(c.value, rxs(RXN_075))).flatMap { field($0, rxs(RXN_076)) } as? String ?? ""
             return [
-                "id": id, "name": (field(c.value, rxs(RXN_074)) as? String) ?? "", "home": id == home || home.isEmpty,
-                "connection": String(describing: field(c.value, rxs(RXN_075)) ?? ""), "version": version,
-                "sessions": Mirror(reflecting: field(c.value, rxs(RXN_076)) ?? []).children.count,
+                "id": id, "name": (field(c.value, rxs(RXN_077)) as? String) ?? "", "home": id == home || home.isEmpty,
+                "connection": String(describing: field(c.value, rxs(RXN_078)) ?? ""), "version": version,
+                "sessions": Mirror(reflecting: field(c.value, rxs(RXN_079)) ?? []).children.count,
             ]
         }
     }
 
     static func themes() -> [String: Any] {
         palettesRead.wait()
-        guard let ts = RexApp.object(rxs(RXN_077)) else { return palettes.isEmpty ? [:] : ["palettes": palettes] }
+        guard let ts = RexApp.object(rxs(RXN_080)) else { return palettes.isEmpty ? [:] : ["palettes": palettes] }
         var list: [[String: Any]] = []
-        if let store = field(ts, rxs(RXN_078)), let rt = field(store, rxs(RXN_079)) {
+        if let store = field(ts, rxs(RXN_081)), let rt = field(store, rxs(RXN_082)) {
             for t in Mirror(reflecting: rt).children {
                 var colors: [String: String] = [:]
-                if let cs = field(t.value, rxs(RXN_080)) {
+                if let cs = field(t.value, rxs(RXN_083)) {
                     for kv in Mirror(reflecting: cs).children {
                         guard let k = field(kv.value, "key"), let v = field(kv.value, rxs(RXN_003)),
-                            let r = field(v, rxs(RXN_081)) as? Double,
-                            let g = field(v, rxs(RXN_082)) as? Double, let b = field(v, rxs(RXN_083)) as? Double
+                            let r = field(v, rxs(RXN_084)) as? Double,
+                            let g = field(v, rxs(RXN_085)) as? Double, let b = field(v, rxs(RXN_086)) as? Double
                         else { continue }
-                        let a = (field(v, rxs(RXN_084)) as? Double) ?? 1
+                        let a = (field(v, rxs(RXN_087)) as? Double) ?? 1
                         let name = String(describing: k).components(separatedBy: ".").last ?? "\(k)"
                         colors[name] = String(
                             format: "#%02x%02x%02x%02x", Int(a * 255), Int(r * 255), Int(g * 255), Int(b * 255))
@@ -180,12 +191,12 @@ enum Reads {
                 list.append([
                     "id": (field(t.value, rxs(RXN_004)) as? String) ?? "",
                     "name": (field(t.value, rxs(RXN_014)) as? String) ?? "",
-                    "appearance": String(describing: field(t.value, rxs(RXN_085)) ?? ""), "colors": colors,
+                    "appearance": String(describing: field(t.value, rxs(RXN_088)) ?? ""), "colors": colors,
                 ])
             }
         }
         return [
-            "light": (field(ts, rxs(RXN_086)) as? String) ?? "", "dark": (field(ts, rxs(RXN_087)) as? String) ?? "",
+            "light": (field(ts, rxs(RXN_089)) as? String) ?? "", "dark": (field(ts, rxs(RXN_090)) as? String) ?? "",
             "custom": list,
             "palettes": palettes,
         ]
@@ -204,11 +215,11 @@ enum Reads {
     private static func readPalettes() -> [[String]] {
         guard let res = Bundle.main.resourceURL,
             let data = try? Data(
-                contentsOf: res.appendingPathComponent(rxs(RXN_208))
-                    .appendingPathComponent("Contents/Resources").appendingPathComponent(rxs(RXN_209))),
+                contentsOf: res.appendingPathComponent(rxs(RXN_217))
+                    .appendingPathComponent("Contents/Resources").appendingPathComponent(rxs(RXN_218))),
             let all = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
         else { return [] }
-        let prefix = rxs(RXN_211)
+        let prefix = rxs(RXN_220)
         func rgba(_ v: String) -> [Double] {
             let v = v.trimmingCharacters(in: .whitespaces)
             if v.hasPrefix("#"), v.count >= 7 {
@@ -239,25 +250,25 @@ enum Reads {
         var out: [(first: Bool, flavour: String, light: Bool, name: String, colours: String)] = []
         let ids = Set(all.compactMap { $0[rxs(RXN_004)] as? String })
         for t in all {
-            guard let id = t[rxs(RXN_004)] as? String, let mode = t[rxs(RXN_085)] as? String,
-                let css = t[rxs(RXN_210)] as? [String: String]
+            guard let id = t[rxs(RXN_004)] as? String, let mode = t[rxs(RXN_088)] as? String,
+                let css = t[rxs(RXN_219)] as? [String: String]
             else { continue }
             var c: [String: [Double]] = [:]
             for (k, v) in css where k.hasPrefix(prefix) { c[String(k.dropFirst(prefix.count))] = rgba(v) }
             let light = mode == "light"
-            let bg = c[rxs(RXN_212)] ?? [0, 0, 0, 1]
+            let bg = c[rxs(RXN_221)] ?? [0, 0, 0, 1]
             func hex(_ token: String, _ under: [Double]? = nil) -> String {
                 over(c[token] ?? [0, 0, 0, 1], under ?? bg)
             }
-            let raised = c[rxs(RXN_214)] ?? bg
-            let sidebar = c[rxs(RXN_213)] ?? bg
+            let raised = c[rxs(RXN_223)] ?? bg
+            let sidebar = c[rxs(RXN_222)] ?? bg
             let roles = [
-                hex(rxs(RXN_212)), hex(rxs(RXN_213)), light ? hex(rxs(RXN_215)) : hex(rxs(RXN_214)),
-                hex(rxs(RXN_215), light ? sidebar : raised),
-                hex(rxs(RXN_216)), hex(rxs(RXN_217)), hex(rxs(RXN_218)), hex(rxs(RXN_219)),
-                hex(rxs(RXN_220)), hex(rxs(RXN_221)), hex(rxs(RXN_222)), hex(rxs(RXN_223)),
-                hex(rxs(RXN_224)), hex(rxs(RXN_225)), hex(rxs(RXN_039)), hex(rxs(RXN_226)), hex(rxs(RXN_227)),
-                hex(rxs(RXN_228)),
+                hex(rxs(RXN_221)), hex(rxs(RXN_222)), light ? hex(rxs(RXN_224)) : hex(rxs(RXN_223)),
+                hex(rxs(RXN_224), light ? sidebar : raised),
+                hex(rxs(RXN_225)), hex(rxs(RXN_226)), hex(rxs(RXN_227)), hex(rxs(RXN_228)),
+                hex(rxs(RXN_229)), hex(rxs(RXN_230)), hex(rxs(RXN_231)), hex(rxs(RXN_232)),
+                hex(rxs(RXN_233)), hex(rxs(RXN_234)), hex(rxs(RXN_039)), hex(rxs(RXN_235)), hex(rxs(RXN_236)),
+                hex(rxs(RXN_237)),
             ]
             var flavour = id
             for m in ["-dark", "-light"] where id.hasSuffix(m) {
@@ -266,7 +277,7 @@ enum Reads {
             }
             out.append(
                 (
-                    flavour != rxs(RXN_229), flavour, mode != "dark", "rex/\(flavour)/\(mode)",
+                    flavour != rxs(RXN_238), flavour, mode != "dark", "rex/\(flavour)/\(mode)",
                     roles.joined(separator: " ")
                 ))
         }
@@ -280,9 +291,9 @@ enum Reads {
     }
 
     static func keyLayout() -> [String: String] {
-        guard let km = RexApp.object(rxs(RXN_088)), let ls = field(km, rxs(RXN_089)),
-            let layout = unwrap(field(ls, rxs(RXN_090))),
-            let chars = field(layout, rxs(RXN_091))
+        guard let km = RexApp.object(rxs(RXN_091)), let ls = field(km, rxs(RXN_092)),
+            let layout = unwrap(field(ls, rxs(RXN_093))),
+            let chars = field(layout, rxs(RXN_094))
         else { return [:] }
         var out: [String: String] = [:]
         for kv in Mirror(reflecting: chars).children {
@@ -295,7 +306,7 @@ enum Reads {
     }
 
     static func openDirectory(_ paths: [String]) -> Bool {
-        guard let reg = RexApp.object(rxs(RXN_092)), let off = classFieldOffset(reg, rxs(RXN_093)) else { return false }
+        guard let reg = RexApp.object(rxs(RXN_095)), let off = classFieldOffset(reg, rxs(RXN_096)) else { return false }
         let p = (UnsafeMutableRawPointer(Unmanaged.passUnretained(reg).toOpaque()) + off).assumingMemoryBound(
             to: Optional<([String]) -> Void>.self)
         guard let f = p.pointee else { return false }

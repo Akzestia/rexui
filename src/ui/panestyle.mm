@@ -32,7 +32,7 @@ static CALayer* host_for(RXNode* c) {
 }
 
 static Class plane_class(void) {
-    static Class c = NSClassFromString(RXNS(RXN_185));
+    static Class c = NSClassFromString(RXNS(RXN_194));
     return c;
 }
 static bool rex_border_like(CAShapeLayer* s) {
@@ -41,7 +41,7 @@ static bool rex_border_like(CAShapeLayer* s) {
     return no_fill && fabs(b.width - p.width) < 2 && fabs(b.height - p.height) < 2;
 }
 static void find_rex_borders(NSView* v, NSMutableArray* out, int depth) {
-    static NSString* terminal = RXNS(RXN_189);
+    static NSString* terminal = RXNS(RXN_198);
     if (depth > 12 || [NSStringFromClass(v.class) containsString:terminal])
         return;
     if (plane_class() && [v isKindOfClass:plane_class()]) {
@@ -142,8 +142,23 @@ static void sync_rex_borders(NSView* pv, bool hide, NSString* spec) {
         [g_rex_borders removeObjectForKey:pv];
 }
 
+static NSHashTable<CAShapeLayer*>* g_clear_hidden;
+
+static bool clears_borders(NSWindow* w) {
+    return is_quick_terminal(w) ? g_config.quick_terminal_transparent_pane_borders
+                                : g_config.pane_clear && is_rex_window(w);
+}
+static bool clears_any(void) {
+    return g_config.pane_clear || g_config.quick_terminal_transparent_pane_borders;
+}
+static void note_cleared(CAShapeLayer* l) {
+    if (!g_clear_hidden)
+        g_clear_hidden = [NSHashTable weakObjectsHashTable];
+    [g_clear_hidden addObject:l];
+}
+
 static bool rex_border_of_styled(CAShapeLayer* l, bool* hide, NSString** spec) {
-    if (!g_border_watch || g_border_busy || ![NSThread isMainThread])
+    if ((!g_border_watch && !clears_any()) || g_border_busy || ![NSThread isMainThread])
         return false;
     id d = l.superlayer.delegate;
     if (!plane_class() || ![d isKindOfClass:plane_class()] || !rex_border_like(l))
@@ -152,6 +167,11 @@ static bool rex_border_of_styled(CAShapeLayer* l, bool* hide, NSString** spec) {
     NSView* pv = (NSView*)d;
     for (int i = 0; pv && i < 16 && !(style = objc_getAssociatedObject(pv, &k_border_style)); i++)
         pv = pv.superview;
+    if (clears_borders(pv.window ?: ((NSView*)d).window)) {
+        note_cleared(l);
+        *hide = true, *spec = style && [style[1] length] ? style[1] : nil;
+        return true;
+    }
     if (!style)
         return false;
     *hide = [style[0] boolValue], *spec = [style[1] length] ? style[1] : nil;
@@ -161,8 +181,83 @@ static bool rex_border_of_styled(CAShapeLayer* l, bool* hide, NSString** spec) {
     return true;
 }
 
+static void clear_borders(NSWindow* w) {
+    NSView* chrome = clears_borders(w) ? chrome_of(w) : nil;
+    NSView* content = !chrome || is_quick_terminal(w) ? chrome : chrome_content(chrome);
+    if (!content)
+        return;
+    NSMutableArray* found = [NSMutableArray array];
+    find_rex_borders(content, found, -12);
+    for (CAShapeLayer* l in found) {
+        bool hide = true;
+        NSString* spec = nil;
+        rex_border_of_styled(l, &hide, &spec);
+        style_rex_border(l, true, spec);
+        note_cleared(l);
+    }
+}
+
+static void uncleared_borders_back(void) {
+    for (CAShapeLayer* l in g_clear_hidden.allObjects) {
+        id d = l.superlayer.delegate;
+        NSWindow* w = [d isKindOfClass:NSView.class] ? ((NSView*)d).window : nil;
+        if (w ? clears_borders(w) : clears_any())
+            continue;
+        [g_clear_hidden removeObject:l];
+        bool hide = false;
+        NSString* spec = nil;
+        if (!rex_border_of_styled(l, &hide, &spec))
+            hide = false, spec = nil;
+        style_rex_border(l, hide, spec);
+    }
+}
+
+void pane_clear_sync(NSWindow* w) {
+    clear_borders(w);
+    uncleared_borders_back();
+}
+
+static void pane_clear_all(void) {
+    for (NSWindow* w in NSApp.windows)
+        clear_borders(w);
+    uncleared_borders_back();
+}
+
+void pane_clear_now(void) {
+    if (!clears_any() && !g_clear_hidden.count)
+        return;
+    pane_clear_all();
+}
+
+void pane_clear_soon(void) {
+    static bool pending, ticking;
+    if (!clears_any() && !g_clear_hidden.count)
+        return;
+    if (clears_any() && !ticking) {
+        ticking = true;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            ticking = false;
+            pane_clear_soon();
+        });
+    }
+    if (pending)
+        return;
+    pending = true;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
+        pending = false;
+        pane_clear_all();
+    });
+}
+
 void pane_mask_changed(CALayer* l) {
-    if (!g_border_watch || g_border_busy || ![NSThread isMainThread])
+    if (g_border_busy || ![NSThread isMainThread])
+        return;
+    if (CALayer* ours = objc_getAssociatedObject(l, &k_border_mask);
+        ours && l.mask != ours && [l isKindOfClass:CAShapeLayer.class]) {
+        rex_border_changed((CAShapeLayer*)l);
+        return;
+    }
+    if (!g_border_watch)
         return;
     id v = l.delegate;
     if (![v isKindOfClass:NSView.class])
@@ -337,6 +432,10 @@ NSDictionary<NSString*, NSView*>* pane_views_now(void) {
     return out;
 }
 
+bool pane_styles_loaded(void) {
+    return g_border_watch;
+}
+
 NSView* pane_style_host(void) {
     NSWindow* w = dock_window();
     return w ? chrome_of(w) : nil;
@@ -346,8 +445,10 @@ static NSString* block_of(NSString* key) {
     NSRange r = [key rangeOfString:@"#"];
     return r.location == NSNotFound ? key : [key substringToIndex:r.location];
 }
+NSString* const kQuickPane = @"quick";
+static __weak NSView* g_quick_view;
 static NSView* view_for(NSString* key) {
-    return [g_views objectForKey:key];
+    return [key isEqualToString:kQuickPane] ? g_quick_view : [g_views objectForKey:key];
 }
 static NSMapTable<NSString*, CALayer*>* g_term_panes;
 
@@ -472,6 +573,60 @@ static void inherit_looks(NSDictionary<NSString*, NSDictionary*>* all, NSString*
         g_last_focus = focused;
 }
 
+static NSArray* g_quick = @[];
+static bool g_quick_shown, g_quick_coming;
+
+static bool is_quick(NSString* key) {
+    return [key isEqualToString:kQuickPane];
+}
+
+static NSArray* read_quick(void) {
+    NSWindow* w = nil;
+    for (NSWindow* x in NSApp.windows)
+        if (is_quick_terminal(x) && is_styled_window(x))
+            w = x;
+    NSView* chrome = w ? chrome_of(w) : nil;
+    g_quick_view = chrome;
+    g_quick_shown = chrome && (w.isVisible || g_quick_coming);
+    if (!chrome)
+        return @[];
+    if (chrome.layer)
+        g_pane_layers.insert((__bridge const void*)chrome.layer);
+    return @[@{
+        @"id": kQuickPane,
+        @"quick": @YES,
+        @"index": @0,
+        @"tabPanes": @1,
+        @"focused": @YES,
+        @"floating": @NO,
+        @"zoomed": @NO,
+        @"covered": @NO,
+        @"fullscreen": @NO,
+        @"spotlight": @NO,
+        @"data": pane_data()[kQuickPane] ?: @{},
+        @"rui": @"",
+        @"devtools": @NO,
+        @"app": @"",
+        @"quitting": @0,
+        @"appDrawn": @NO,
+        @"shape": @"",
+        @"width": @(round(chrome.bounds.size.width)),
+        @"height": @(round(chrome.bounds.size.height)),
+        @"x": @0,
+        @"y": @0
+    }];
+}
+
+static NSDictionary* panes_seen(void) {
+    return @{
+        @"list": g_list ?: @[],
+        @"focused": g_list_focused ?: @"",
+        @"previews": g_previews ?: @[],
+        @"quick": g_quick ?: @[],
+        @"area": g_area ?: @{}
+    };
+}
+
 static void read_panes(NSArray<RXDoc*>* docs) {
     pane_scope(docs.firstObject);
     g_read_at = CACurrentMediaTime();
@@ -575,6 +730,7 @@ static void read_panes(NSArray<RXDoc*>* docs) {
         e[@"tabPanes"] = @(tab_panes);
         [list addObject:e];
     }
+    NSArray* quick = read_quick();
     g_covered = covered;
     debug_pane_focused(focused);
     NSDictionary* area =
@@ -586,7 +742,7 @@ static void read_panes(NSArray<RXDoc*>* docs) {
     NSArray* previews = g_previews;
     if (!live_same || !g_term_panes || CACurrentMediaTime() - g_previews_at > 1)
         previews = read_previews(docs, focused);
-    if (live_same && [previews isEqualToArray:g_previews])
+    if (live_same && [previews isEqualToArray:g_previews] && [quick isEqualToArray:g_quick])
         return;
     g_lists++;
     g_list = list;
@@ -596,9 +752,10 @@ static void read_panes(NSArray<RXDoc*>* docs) {
         });
     g_list_focused = focused;
     g_previews = previews;
+    g_quick = quick;
     for (RXDoc* d in [g_docs copy]) {
         if (d.ctx)
-            doc_call(d, @"setPanes", @[@{@"list": list, @"focused": focused, @"previews": previews, @"area": area}]);
+            doc_call(d, @"setPanes", @[panes_seen()]);
     }
 }
 
@@ -655,7 +812,8 @@ static void place_decoration(RXNode* c, RXNode* root, bool force, bool checks) {
         [g_host_of setObject:host forKey:c];
         [g_all_hosts addObject:host];
     }
-    if (!pl || !c.layer) {
+    const bool quick = is_quick(key);
+    if (!pl || !c.layer || (quick && over)) {
         host.hidden = YES;
         return;
     }
@@ -663,7 +821,8 @@ static void place_decoration(RXNode* c, RXNode* root, bool force, bool checks) {
     CGRect f = CGRectInset(pl.bounds, -m, -m);
     if (over && pv)
         f = overlay_rect(pv, f);
-    bool hidden = !flag(c, P::visible, true) || ([key isEqualToString:bid] && [g_covered containsObject:bid]);
+    bool hidden = !flag(c, P::visible, true) || (quick && !g_quick_shown)
+        || ([key isEqualToString:bid] && [g_covered containsObject:bid]);
     if (!force && host.superlayer == pl && c.layer.superlayer == host && host.hidden == hidden
         && CGRectEqualToRect(host.frame, f))
         goto styled;
@@ -699,7 +858,7 @@ static void place_decoration(RXNode* c, RXNode* root, bool force, bool checks) {
         shaders_shown(c.layer);
     }
 styled:;
-    if (!force && !checks)
+    if ((!force && !checks) || quick)
         return;
     if (!pv) {
         NSString* spec = pane_shape(bid, root);
@@ -721,7 +880,7 @@ styled:;
             shape_layer(pv.layer, spec, changed ? num(root, P::animation, 300) : 0, nullptr, 0, nullptr);
         }
     }
-    sync_rex_borders(pv, !flag(root, P::rexBorder, false),
+    sync_rex_borders(pv, !flag(root, P::rexBorder, false) || g_config.pane_clear,
                      [g_shaped containsObject:pv] ? objc_getAssociatedObject(pv, &k_shape) : nil);
     double r = num(root, P::radius, -1);
     if (r >= 0) {
@@ -805,7 +964,7 @@ static void place_all(NSArray<RXDoc*>* docs, bool force, bool checks = true) {
     NSArray<NSView*>* styled = g_views.objectEnumerator.allObjects ?: @[];
     for (NSView* v in [[g_rex_borders keyEnumerator] allObjects]) {
         if (!docs.count || ![styled containsObject:v])
-            sync_rex_borders(v, false, nil);
+            sync_rex_borders(v, g_config.pane_clear, nil);
     }
 }
 
@@ -990,11 +1149,7 @@ static void reshape_list(NSArray<RXDoc*>* docs) {
         return;
     g_lists++;
     g_list = list;
-    NSDictionary* panes =
-        @{@"list": list,
-          @"focused": g_list_focused ?: @"",
-          @"previews": g_previews ?: @[],
-          @"area": g_area ?: @{}};
+    NSDictionary* panes = panes_seen();
     for (RXDoc* d in [g_docs copy])
         if (d.ctx)
             doc_call(d, @"setPanes", @[panes]);
@@ -1020,6 +1175,36 @@ extern "C" void rexui_panes_now(void) {
     g_term_panes = nil;
     read_panes(docs);
     place_all(docs, true);
+}
+
+bool engine_settle(RXDoc* doc, double budget);
+extern "C" void rexui_panes_landed(void) {
+    pane_styles_wake();
+    NSArray<RXDoc*>* docs = style_docs();
+    if (!docs.count)
+        return;
+    g_previews_at = 0;
+    g_term_panes = nil;
+    read_panes(docs);
+    for (RXDoc* d in docs)
+        if (!engine_settle(d, 0.1))
+            rexui_log(@"panes: the engine was busy as a slide ended: its panes' decorations come late");
+    place_all(docs, true);
+}
+
+void pane_styles_quick_show(NSWindow* w) {
+    NSArray<RXDoc*>* docs = is_styled_window(w) ? style_docs() : nil;
+    if (!docs.count)
+        return;
+    g_quick_coming = true;
+    read_panes(docs);
+    for (RXDoc* d in docs)
+        engine_settle(d, 0.03);
+    place_all(docs, false, true);
+    g_quick_coming = false;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{
+        pane_styles_focus();
+    });
 }
 
 static CAShapeLayer* g_spot;
@@ -1110,12 +1295,7 @@ void pane_spotlight(NSString* block) {
 
 void panes_doc_loaded(RXDoc* doc) {
     if (doc.ctx && g_list)
-        doc_call(
-            doc, @"setPanes",
-            @[@{@"list": g_list,
-                @"focused": g_list_focused,
-                @"previews": g_previews ?: @[],
-                @"area": g_area ?: @{}}]);
+        doc_call(doc, @"setPanes", @[panes_seen()]);
 }
 
 NSString* panes_block_at(NSWindow* w, NSPoint win) {

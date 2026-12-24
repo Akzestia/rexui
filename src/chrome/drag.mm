@@ -1,7 +1,11 @@
 // Copyright (c) 2026-present アクゼスティア
 // SPDX-License-Identifier: LicenseRef-rexui-1.0
 #include "chrome/chrome.h"
+#include "core/layout/drop_aim.h"
+#include "core/layout/split_tree.h"
 #include "rex/rex.h"
+
+#include <vector>
 
 @interface RXPaneDragLayer : CALayer
 @end
@@ -242,7 +246,7 @@ CGRect g_card;
 
 void find_backdrops(NSView* v, NSMutableArray<NSView*>* out, int depth) {
     for (NSView* s in v.subviews) {
-        if ([NSStringFromClass(s.class) containsString:RXNS(RXN_192)])
+        if ([NSStringFromClass(s.class) containsString:RXNS(RXN_201)])
             [out addObject:s];
         else if (depth < 10)
             find_backdrops(s, out, depth + 1);
@@ -490,6 +494,8 @@ void hide_indicator(void) {
     [CATransaction commit];
 }
 
+NSRect g_indicate;
+
 void show_indicator(NSView* target, Zone z, bool glide) {
     NSView* chrome = g_chrome;
     if (!target || z == Zone::none || !chrome)
@@ -511,12 +517,15 @@ void show_indicator(NSView* target, Zone z, bool glide) {
     default:
         break;
     }
-    r = NSInsetRect(r, 4, 4);
+    if (!NSIsEmptyRect(g_indicate))
+        r = to_overlay(g_indicate);
+    if (NSIsEmptyRect(g_indicate) || !room_made())
+        r = NSInsetRect(r, 4, 4);
     if (g_shown && !glide && CGRectEqualToRect(r, g_indicator.frame))
         return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    g_indicator.cornerRadius = MAX(0, radius_of(target) - 4);
+    g_indicator.cornerRadius = MAX(0, radius_of(target) - (NSIsEmptyRect(g_indicate) || !room_made() ? 4 : 0));
     CALayer* now = g_indicator.presentationLayer ?: g_indicator;
     CGPoint from_pos = now.position;
     CGRect from_bounds = now.bounds;
@@ -538,15 +547,15 @@ void show_indicator(NSView* target, Zone z, bool glide) {
             CABasicAnimation* a = [CABasicAnimation animationWithKeyPath:key];
             a.fromValue = from;
             a.toValue = to;
-            a.duration = kIndicatorMs / 1000;
-            a.timingFunction = curve(kSpatial);
+            a.duration = room_made() ? room_secs() : kIndicatorMs / 1000;
+            a.timingFunction = room_made() ? room_curve() : curve(kSpatial);
             [g_indicator addAnimation:a forKey:[@"rexui." stringByAppendingString:key]];
         }
     }
     [CATransaction commit];
 }
 
-Zone zone_at(NSPoint at, NSString** target, bool center = false) {
+Zone zone_at(NSPoint at, NSString** target) {
     NSView* chrome = g_chrome;
     *target = nil;
     if (!chrome)
@@ -562,8 +571,6 @@ Zone zone_at(NSPoint at, NSString** target, bool center = false) {
         *target = bid;
         CGFloat u = (p.x - r.origin.x) / r.size.width, w = (p.y - r.origin.y) / r.size.height;
         CGFloat d = MIN(MIN(u, 1 - u), MIN(w, 1 - w));
-        if (center && d > 0.25)
-            return Zone::center;
         if (d == u)
             return Zone::left;
         if (d == 1 - u)
@@ -1017,7 +1024,165 @@ bool pane_drag_event(NSEvent* e) {
 }
 
 namespace {
+constexpr CGFloat kPaneGap = 8;
+NSDictionary* g_aim_layout;
+int g_aim;
+rx::layout::DropAim g_decide;
+NSArray<NSString*>* g_aim_ids;
+bool g_aim_asking;
+
+int32_t read_tree(NSDictionary* n, rx::layout::SplitTree& t, NSString* bid, int32_t* pane,
+                  NSMutableDictionary<NSString*, NSNumber*>* at) {
+    NSDictionary* s = [n isKindOfClass:NSDictionary.class] ? n[@"split"] : nil;
+    if (![s isKindOfClass:NSDictionary.class]) {
+        int32_t p = t.pane();
+        if ([n isKindOfClass:NSDictionary.class] && [n[@"block_id"] isEqual:bid])
+            *pane = p;
+        if ([n isKindOfClass:NSDictionary.class] && n[@"block_id"])
+            at[n[@"block_id"]] = @(p);
+        return p;
+    }
+    int32_t a = read_tree(s[@"before"], t, bid, pane, at), b = read_tree(s[@"after"], t, bid, pane, at);
+    double ratio = [s[@"ratio"] isKindOfClass:NSNumber.class] ? [s[@"ratio"] doubleValue] : 0.5;
+    return t.split(a, b, [s[@"direction"] isEqual:@"horizontal"], ratio > 0 && ratio < 1 ? ratio : 0.5);
+}
+
+struct Plan {
+    rx::layout::SplitTree tree;
+    int32_t pane = -1, made = -1;
+    std::vector<double> had;
+    NSMutableDictionary<NSString*, NSNumber*>* at;
+    NSRect all;
+    bool known = false, balance = true;
+
+    NSRect place(int32_t n) const {
+        const rx::layout::Box b = tree.place(n, {all.origin.x, 0, all.size.width, all.size.height}, kPaneGap);
+        return NSMakeRect(b.x, NSMaxY(all) - b.y - b.h, b.w, b.h);
+    }
+};
+
+Plan plan_split(NSString* bid, Zone z) {
+    Plan p;
+    NSView* v = g_panes[bid];
+    p.all = [v convertRect:v.bounds toView:nil];
+    p.at = [NSMutableDictionary dictionary];
+    NSRect all = p.all;
+    NSMutableArray<NSString*>* ids = [NSMutableArray array];
+    if (g_aim_layout)
+        leaves(g_aim_layout, ids);
+    p.known = ids.count && ids.count == g_panes.count;
+    for (NSString* b in ids) {
+        NSView* o = g_panes[b];
+        if (!o.window || o.hiddenOrHasHiddenAncestor)
+            p.known = false;
+        else
+            all = NSUnionRect(all, [o convertRect:o.bounds toView:nil]);
+    }
+    if (p.known)
+        p.tree.root = read_tree(g_aim_layout, p.tree, bid, &p.pane, p.at);
+    if (p.pane < 0)
+        p.known = false, p.tree = {}, p.tree.root = p.pane = p.tree.pane();
+    else
+        p.all = all;
+    id on = [NSUserDefaults.standardUserDefaults objectForKey:RXNS(RXN_260)];
+    p.balance = [on isKindOfClass:NSNumber.class] ? [on boolValue] : true;
+    for (auto& n : p.tree.nodes)
+        p.had.push_back(n.ratio);
+    p.made =
+        p.tree.split_off(p.pane, z == Zone::left || z == Zone::right, z == Zone::left || z == Zone::top, p.balance);
+    p.had.resize(p.tree.nodes.size(), 0.5);
+    return p;
+}
+
+NSRect pane_to_be(NSString* bid, Zone z, NSMapTable<NSView*, NSValue*>* room = nil) {
+    NSView* v = g_panes[bid];
+    if (!v.window || z == Zone::none)
+        return NSZeroRect;
+    if (z == Zone::center)
+        return [v convertRect:v.bounds toView:nil];
+    const Plan p = plan_split(bid, z);
+    for (NSString* b in p.known ? p.at : nil)
+        [room setObject:[NSValue valueWithRect:p.place(p.at[b].intValue)] forKey:g_panes[b]];
+    return p.place(p.made);
+}
+
+NSArray<NSDictionary*>* g_even;
+NSString* g_even_anchor;
+CFTimeInterval g_even_at;
+NSArray<NSDictionary*>* ratios_to_tell(NSString* bid, Zone z) {
+    if (z == Zone::none || z == Zone::center || !g_panes[bid].window)
+        return nil;
+    const Plan p = plan_split(bid, z);
+    if (!p.known || !p.balance)
+        return nil;
+    NSMutableDictionary<NSNumber*, NSString*>* ids = [NSMutableDictionary dictionary];
+    for (NSString* b in p.at)
+        ids[p.at[b]] = b;
+    ids[@(p.made)] = @"";
+    NSMutableArray* out = [NSMutableArray array];
+    p.tree.each_in_row(p.made, [&](int32_t n) {
+        const auto& s = p.tree.nodes[static_cast<size_t>(n)];
+        if (fabs(s.ratio - p.had[static_cast<size_t>(n)]) < 1e-4)
+            return;
+        NSString *a = ids[@(p.tree.first_pane(s.a))], *b = ids[@(p.tree.first_pane(s.b))];
+        if (a && b)
+            [out addObject:@{
+                @"before_block_id": a,
+                @"after_block_id": b,
+                @"direction": s.across ? @"horizontal" : @"vertical",
+                @"ratio": @(s.ratio)
+            }];
+    });
+    return out;
+}
 bool g_aiming;
+}
+
+static std::vector<rx::layout::Box> panes_own(void) {
+    std::vector<rx::layout::Box> out;
+    const CGFloat top = g_window.contentView.bounds.size.height;
+    for (NSString* b in g_aim_ids) {
+        NSView* v = g_panes[b];
+        NSRect r = !v.window || v.hiddenOrHasHiddenAncestor ? NSMakeRect(-1e6, -1e6, 1, 1)
+                                                            : [v convertRect:v.bounds toView:nil];
+        out.push_back({r.origin.x, top - NSMaxY(r), r.size.width, r.size.height});
+    }
+    return out;
+}
+static Zone zone_of(rx::layout::Side s) {
+    switch (s) {
+    case rx::layout::Side::left:
+        return Zone::left;
+    case rx::layout::Side::right:
+        return Zone::right;
+    case rx::layout::Side::top:
+        return Zone::top;
+    case rx::layout::Side::bottom:
+        return Zone::bottom;
+    case rx::layout::Side::middle:
+        return Zone::center;
+    case rx::layout::Side::none:
+        return Zone::none;
+    }
+    return Zone::none;
+}
+static int g_aim_shows;
+static double g_aim_worst;
+static void aim_show(rx::layout::DropAim::Choice c) {
+    const CFTimeInterval began = CACurrentMediaTime();
+    const Zone z = zone_of(c.side);
+    NSString* target = c.pane >= 0 && z != Zone::none ? g_aim_ids[static_cast<NSUInteger>(c.pane)] : nil;
+    g_zone = target ? z : Zone::none, g_target = target;
+    NSMapTable<NSView*, NSValue*>* room = [NSMapTable strongToStrongObjectsMapTable];
+    g_indicate = target ? pane_to_be(target, z, room) : NSZeroRect;
+    room_make(room, g_indicate, g_content);
+    show_indicator(target ? g_panes[target] : nil, g_zone, true);
+    g_indicate = NSZeroRect;
+    g_aim_shows++, g_aim_worst = MAX(g_aim_worst, CACurrentMediaTime() - began);
+}
+
+static bool aim_splits(void) {
+    return (NSEvent.modifierFlags & NSEventModifierFlagShift) != 0;
 }
 
 bool pane_target_aim(NSPoint screen) {
@@ -1031,37 +1196,106 @@ bool pane_target_aim(NSPoint screen) {
             return false;
         g_window = w, g_chrome = chrome, g_content = content, g_panes = panes;
         g_id = nil, g_target = nil, g_zone = Zone::none;
+        g_decide = {}, g_aim_ids = panes.allKeys, g_aim_shows = 0, g_aim_worst = 0;
         ensure_overlay(chrome);
         colour_indicator();
         g_aiming = true;
+        g_aim_layout = nil;
+        const int aim = ++g_aim;
+        NSString *session = current_session_id(), *any = panes.allKeys.firstObject;
+        if (session.length)
+            dispatch_async(g_calls, ^{
+                NSString* focused = nil;
+                NSDictionary* l = tiled_layout(api(session, @"session.view", nil), any, &focused);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (aim != g_aim || !g_aiming)
+                        return;
+                    g_aim_layout = l;
+                    if (g_decide.now.beside())
+                        aim_show(g_decide.now);
+                });
+            });
     }
     NSWindow* w = g_window;
     if (!w)
         return false;
-    NSString* target = nil;
-    Zone z = zone_at([w convertPointFromScreen:screen], &target, true);
-    bool same = z == g_zone && [target isEqual:g_target];
-    g_zone = z, g_target = target;
-    show_indicator(target ? g_panes[target] : nil, z, !same);
-    return target != nil;
+    const NSPoint p = [w convertPointFromScreen:screen];
+    const auto was = g_decide.now;
+    const auto now =
+        g_decide.move(p.x, w.contentView.bounds.size.height - p.y, CACurrentMediaTime(), panes_own(), aim_splits());
+    if (!(now == was))
+        aim_show(now);
+    if (g_decide.waiting && !g_aim_asking) {
+        g_aim_asking = true;
+        const int aim = g_aim;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.016 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            g_aim_asking = false;
+            if (g_aiming && aim == g_aim)
+                pane_target_aim(NSEvent.mouseLocation);
+        });
+    }
+    return g_target != nil;
 }
 
-NSDictionary* pane_target_end(void) {
+NSRect pane_rect_now(NSString* block) {
+    NSWindow* w = rex_window();
+    NSView* chrome = w ? chrome_of(w) : nil;
+    NSView* v = block ? read_panes(chrome ? chrome_content(chrome) : nil)[block] : nil;
+    return v.window ? [v convertRect:v.bounds toView:nil] : NSZeroRect;
+}
+
+void pane_split_made(NSString* anchor, NSString* block) {
+    NSArray<NSDictionary*>* even = g_even;
+    g_even = nil;
+    if (!even.count || !block.length || ![anchor isEqual:g_even_anchor] || CACurrentMediaTime() - g_even_at > 5)
+        return;
+    NSString* session = current_session_id();
+    dispatch_async(g_calls, ^{
+        for (NSDictionary* e in even) {
+            NSMutableDictionary* a = [e mutableCopy];
+            for (NSString* k in @[@"before_block_id", @"after_block_id"])
+                if (![a[k] length])
+                    a[k] = block;
+            api(session, @"session.resize_pane", a);
+        }
+    });
+}
+
+NSDictionary* pane_target_end(bool dropped) {
     if (!g_aiming)
         return nil;
     g_aiming = false;
     NSDictionary* r = nil;
+    if (NSWindow* w = dropped ? g_window : nil) {
+        const NSPoint p = [w convertPointFromScreen:NSEvent.mouseLocation];
+        const auto c = g_decide.release(p.x, w.contentView.bounds.size.height - p.y, panes_own(), aim_splits());
+        if (!(c == g_decide.now))
+            g_decide.now = c, aim_show(c);
+    }
+    g_even = g_target ? ratios_to_tell(g_target, g_zone) : nil, g_even_anchor = g_target,
+    g_even_at = CACurrentMediaTime();
     if (g_target && g_zone != Zone::none) {
         NSRect at = g_shown && g_overlay.superlayer ? from_overlay(NSRectFromCGRect(g_indicator.frame)) : NSZeroRect;
+        NSView* t = g_panes[g_target];
         r = @{
             @"block": g_target,
             @"zone": zone_label(g_zone),
             @"rect": [NSValue valueWithRect:at],
-            @"radius": @(g_indicator.cornerRadius)
+            @"radius": @(g_indicator.cornerRadius),
+            @"pane": [NSValue valueWithRect:t.window ? pane_to_be(g_target, g_zone) : at],
+            @"anchor": [NSValue valueWithRect:t.window ? [t convertRect:t.bounds toView:nil] : at],
+            @"paneRadius": @(t ? radius_of(t) : g_indicator.cornerRadius)
         };
     }
+    rexui_log([NSString stringWithFormat:@"app bar: an icon %@ %@, %d places shown on the way, %.1f ms the longest",
+                                         dropped ? @"let go on" : @"taken back from",
+                                         r ? zone_label(g_zone) : @"no pane", g_aim_shows, g_aim_worst * 1000]);
     hide_indicator();
-    g_target = nil, g_zone = Zone::none, g_panes = nil;
+    g_target = nil, g_zone = Zone::none, g_panes = nil, g_aim_layout = nil, g_aim_ids = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!g_aiming)
+            room_make(nil, NSZeroRect, nil);
+    });
     return r;
 }
 

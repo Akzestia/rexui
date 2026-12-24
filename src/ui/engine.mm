@@ -1914,6 +1914,12 @@ NSString* engine_value(RXDoc* doc, int uid, NSString* name) {
     return r == "undefined" ? nil : ns(r);
 }
 
+bool engine_settle(RXDoc* doc, double budget) {
+    Link* l = static_cast<Link*>(doc.engine);
+    std::string r;
+    return !l || call_sync({l->id, Op::stats, 0, 0, 0, 0, 0, 0, 0}, {}, {}, {}, r, budget);
+}
+
 unsigned engine_restore(RXDoc* doc, NSString* state) {
     Link* l = static_cast<Link*>(doc.engine);
     std::string r;

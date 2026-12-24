@@ -6,6 +6,7 @@ Dock {
     color: "transparent"; resizable: false
     title: qsTr("Ask Claude")
 
+    property string askKey: conf.values["clay-ask-key"] || "cmd+shift+k"
     property string scheme: conf.values["clay-scheme"] || "auto"
     property bool light: scheme === "ivory" || (scheme === "auto" && !theme.dark)
     property var pal: (light ? "faf9f5 f0eee6 e8e6dc dedcd1 c6613f ffffff 141413 5e5d59 87867f"
@@ -87,7 +88,7 @@ Dock {
     }
     function keyOf(title) { const e = (keys.list || []).find((k) => k.from === "rex" && k.title === title); return e ? e.key : ""; }
     property var menuItems: [
-        { id: "ask", spark: true, enabled: true, title: context.hasSelection ? qsTr("Ask Claude about this") : qsTr("Ask Claude…"), key: context.hasSelection ? "" : "cmd+shift+k" },
+        { id: "ask", spark: true, enabled: true, title: context.hasSelection ? qsTr("Ask Claude about this") : qsTr("Ask Claude…"), key: context.hasSelection ? "" : askKey },
         { separator: true },
         { id: "copy", icon: "doc.on.doc", title: qsTr("Copy"), enabled: !!context.hasSelection, key: "cmd+c" },
         { id: "paste", icon: "doc.on.clipboard", title: qsTr("Paste"), enabled: true, key: "cmd+v" },
@@ -102,7 +103,7 @@ Dock {
         { id: "pane.close", icon: "xmark", title: qsTr("Close Pane"), enabled: true, key: keyOf("Close Pane") },
     ]
     property string menuBlock: (context.block && context.block.block) || ""
-    property var menuPane: (panes.list || []).find((p) => p.id === menuBlock) || null
+    property var menuPane: (panes.list || []).concat(panes.quick || []).find((p) => p.id === menuBlock) || null
     property string menuBg: (menuPane && menuPane.data && menuPane.data.bg) || conf.values["clay-pane-background"] || "contour"
     property bool hasPicture: !!(conf.values["clay-pane-image"] || conf.values["background-gif"])
     property var bgChoices: [
@@ -375,7 +376,7 @@ Dock {
             id: win
             lazy: true
             placement: "center"; width: 680; height: 600
-            key: "cmd+shift+k"; keyTitle: qsTr("Ask Claude")
+            key: askKey; keyTitle: qsTr("Ask Claude")
             color: surface; rounding: 24; animation: 380
             onOpenChanged: if (open) field.forceActiveFocus()
 

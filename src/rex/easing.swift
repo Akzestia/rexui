@@ -69,21 +69,21 @@ struct RexEasing {
                     0, intMeta, wt)
             return _typeName(unsafeBitCast(meta, to: Any.Type.self), qualified: true).hasSuffix(qualified) ? meta : nil
         }
-        let drivers = image.types(named: rxs(RXN_159), kind: 16, generic: true)
-        guard drivers.count == 1, let driver = instantiate(drivers[0], rxs(RXN_160)) else {
-            return fail(rxs(RXN_159))
+        let drivers = image.types(named: rxs(RXN_165), kind: 16, generic: true)
+        guard drivers.count == 1, let driver = instantiate(drivers[0], rxs(RXN_166)) else {
+            return fail(rxs(RXN_165))
         }
-        let elements = image.types(named: rxs(RXN_146), kind: 17, generic: true).filter {
+        let elements = image.types(named: rxs(RXN_149), kind: 17, generic: true).filter {
             guard let p = $0.parent, p.kind == 18 else { return false }
-            return p.name == rxs(RXN_161)
+            return p.name == rxs(RXN_167)
         }
-        let actors = image.types(named: rxs(RXN_147), kind: 17, generic: true).filter {
+        let actors = image.types(named: rxs(RXN_150), kind: 17, generic: true).filter {
             $0.parent?.address == drivers[0].address
         }
         guard elements.count == 1, actors.count == 1,
-            let element = instantiate(elements[0], rxs(RXN_162)),
-            let actor = instantiate(actors[0], rxs(RXN_163))
-        else { return fail("\(rxs(RXN_161)).Element or \(rxs(RXN_159)).Actor") }
+            let element = instantiate(elements[0], rxs(RXN_168)),
+            let actor = instantiate(actors[0], rxs(RXN_169))
+        else { return fail("\(rxs(RXN_167)).Element or \(rxs(RXN_165)).Actor") }
         func size(_ m: UnsafeRawPointer) -> Int {
             m.load(fromByteOffset: -8, as: UnsafeRawPointer.self).load(fromByteOffset: 64, as: Int.self)
         }
@@ -94,18 +94,18 @@ struct RexEasing {
         guard size(element) == MemoryLayout<EaseElement<Int>>.size, structFieldOffsets(element) == ours,
             size(actor) == MemoryLayout<MMActor>.size, structFieldOffsets(actor) == [0, 8, 24, 32]
         else {
-            return fail("\(rxs(RXN_161)).Element and \(rxs(RXN_159)).Actor as rexui knows them (their layout changed)")
+            return fail("\(rxs(RXN_167)).Element and \(rxs(RXN_165)).Actor as rexui knows them (their layout changed)")
         }
 
         let inits = vtableInits(drivers[0])
-        guard inits.count == 1, image.contains(inits[0]) else { return fail("\(rxs(RXN_159))'s init (\(inits.count))") }
+        guard inits.count == 1, image.contains(inits[0]) else { return fail("\(rxs(RXN_165))'s init (\(inits.count))") }
         guard
             let g = (2..<64).first(where: {
                 driver.load(fromByteOffset: $0 * 8, as: UnsafeRawPointer?.self) == intMeta
                     && driver.load(fromByteOffset: $0 * 8 + 8, as: UnsafeRawPointer?.self) == wt
             })
         else {
-            return fail("\(rxs(RXN_159))'s generic arguments")
+            return fail("\(rxs(RXN_165))'s generic arguments")
         }
         var near: [UnsafeRawPointer] = []
         if let c = RexCache.entry(image, "easing"), let f = image.at(c["apply"]), abs(f - inits[0]) < 0x40000,
@@ -119,8 +119,8 @@ struct RexEasing {
                 takesSix(image, $0, generics: g * 8)
             }
             guard near.count == 1 else {
-                RexCache.fail(image, "easing", "\(rxs(RXN_159)).apply (\(near.count) matches)")
-                return fail("\(rxs(RXN_159)).apply (\(near.count) matches)")
+                RexCache.fail(image, "easing", "\(rxs(RXN_165)).apply (\(near.count) matches)")
+                return fail("\(rxs(RXN_165)).apply (\(near.count) matches)")
             }
             RexCache.store(image, "easing", ["apply": image.offset(near[0])])
         }

@@ -460,9 +460,15 @@ static bool apply_look(RXNode* n, P p, NSString* name, CALayer* l) {
             if (!str(n, P::cookies, @"").length)
                 return true;
             bool first = !n.cookie_timer;
-            import_cookies(n, first);
-            [n.cookie_timer invalidate];
             __weak RXNode* weak = n;
+            if (first)
+                web_prepare_later(n, ^{
+                    if (RXNode* n2 = weak)
+                        import_cookies(n2, true);
+                });
+            else
+                import_cookies(n, false);
+            [n.cookie_timer invalidate];
             n.cookie_timer = [NSTimer scheduledTimerWithTimeInterval:30 * 60
                                                              repeats:YES
                                                                block:^(NSTimer*) {
@@ -472,11 +478,16 @@ static bool apply_look(RXNode* n, P p, NSString* name, CALayer* l) {
         } else if (p == P::storage) {
             id sites = obj_of(n, P::storage);
             if ([sites isKindOfClass:NSArray.class] && [sites count]) {
-                n.preparing++;
                 __weak RXNode* weak = n;
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (RXNode* n2 = weak)
-                        import_storage(n2);
+                web_prepare_later(n, ^{
+                    RXNode* n1 = weak;
+                    if (!n1)
+                        return;
+                    n1.preparing++;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (RXNode* n2 = weak)
+                            import_storage(n2);
+                    });
                 });
             }
         } else if (p == P::adblock) {
@@ -622,6 +633,8 @@ void apply(RXNode* n, P p, NSString* name, const rx::ui::PVal& v) {
     __unsafe_unretained CALayer* l = n.layer;
     if (!l) {
         if (n.dormant) {
+            if (p == P::spin)
+                spin_set(n);
             if (p == P::visible)
                 kids_changed();
             if (in_row)

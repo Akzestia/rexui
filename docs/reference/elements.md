@@ -188,7 +188,9 @@ dock's inner edge drags to resize it (`resizable`); the size is kept across laun
 
 - `bar`: the group's app bar, `bottom`, `top`, `none`, or `float` (at the window's bottom centre, shown while the
   pointer is near it; `barKey` keeps it shown). `search` gives the bar a search tile (a URL the query is appended to, or
-  put in place of `%s`): what's typed opens in a new web dock of the group.
+  put in place of `%s`): what's typed opens in a new web dock of the group. A tile dragged off the bar onto a pane opens
+  its dock in that pane, over the terminal until cmd+q; with Shift held, in a new pane beside it, on the side the pointer
+  is nearest to.
 - `title`, `icon` (an SF Symbol's name, or an image file: a path with a `.`), `iconColor`: its app bar tile.
   The lead dock of a group styles the whole bar: `tileShape`, `tileFill`, `tileActive`, `tileActiveInk`, `barRadius`,
   `barShape`, `barColor`, `tileRadius`, `iconInk`.
@@ -268,6 +270,7 @@ as the pane plus `margin`, and follows it as it moves and resizes. In both, `pan
 | `index`, `width`, `height`, `tabPanes` | its place among its tab's panes, its size, how many panes its tab has |
 | `shape` | its outline as cut (the file's `shape`, the pane's own, a `hole`): give the overlay's border `shape: pane.shape` |
 | `preview`, `key` | a copy drawn in a tab preview (a tab sliding in looks as it will) |
+| `quick` | the quick terminal, all of it as one: with `quick_terminal_style = "rexui"` it has the file's `background` behind it and nothing else of it |
 | `rui`, `app`, `appDrawn`, `quitting` | a .rui file or an app shown in it instead of its terminal ([panes.md](panes.md)) |
 | `data` | the pane's own data, set from any file by `rex.paneData(pane.id, key, value)` (kept across launches) |
 | `spotlight`, `devtools` | the pane picked out by the dev tools; a pane showing the dev tools |
@@ -474,7 +477,9 @@ Takes an element as a value: `delegate`.
 A scrolling column of rows, one per `model` entry (an array, or a count), each made from `delegate` with `modelData`
 and `index` in scope. `modelKey` (a property of each entry, or `(entry, index) => key`) keeps each entry's element and
 its state as the model moves; without it rows go by index. `follow: true` stays at the end as it grows; `reveal: i`
-scrolls row `i` into view; `fade` fades its top and bottom while there's more to scroll.
+scrolls row `i` into view; `revealHold: 4000` leaves it where the user scrolled it for that many ms before it goes back to the row (a press in it ends
+that); `fade` fades its top and bottom while there's more to scroll. Scrolled past an end it stretches and
+springs back as the terminals do (`pane_scroll_bounce` in rui-config.lua, for both).
 
 `virtualized: true` makes only the rows near the view (`rowHeight`, or measured; `overscan` pt kept past each edge):
 a million rows cost what thirty do, and `window(first, count)` says which exist.
@@ -497,6 +502,7 @@ List {
 | `reveal` | number | `-1` |
 | `revealAlign` | one of `center` | `""` |
 | `revealAnimation` | number | `0` |
+| `revealHold` | number | `0` |
 | `fade` | number | `0` |
 | `gutter` | number | `10` |
 | `virtualized` | bool | `false` |
@@ -1211,7 +1217,7 @@ A key of the file's own that does something (a Dock's or Drawer's `key` only sho
 keymap, and listed in `keys.list` with its `keyTitle`. `enabled: false` lets the key through.
 
 ```qml
-Shortcut { key: "cmd+alt+e"; keyTitle: qsTr("Files in a pane"); onActivated: rex.openPane("files") }
+Shortcut { key: "cmd+ctrl+e"; keyTitle: qsTr("Files in a pane"); onActivated: rex.openPane("files") }
 ```
 
 <!-- rx:element Shortcut -->

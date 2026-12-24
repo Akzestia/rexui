@@ -8,6 +8,10 @@ return {
     rex_sidebar = true,
     pane_buttons = true,
     pane_scrollbars = true,
+    quick_terminal_transparent_pane_borders = false,
+    quick_terminal_position = "rex",
+    keyboard_layout = "rex",
+    quick_terminal_slide = false,
     window_padding_x = 0,
     window_padding_y = 0,
 

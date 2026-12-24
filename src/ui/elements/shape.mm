@@ -60,15 +60,30 @@ CALayer* still(CALayer* layer) {
     return layer;
 }
 
-double spin_angle(RXNode* n) {
+static double spin_angle_at(RXNode* n, double now) {
     if (n.spin_period <= 0)
         return n.spin_base;
-    return n.spin_base - 2 * M_PI * (CACurrentMediaTime() - n.spin_t0) / n.spin_period;
+    return n.spin_base - 2 * M_PI * (now - n.spin_t0) / n.spin_period;
+}
+double spin_angle(RXNode* n) {
+    return spin_angle_at(n, CACurrentMediaTime());
+}
+
+static double spin_now(void) {
+    static double at;
+    static bool held;
+    if (held)
+        return at;
+    held = true;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        held = false;
+    });
+    return at = CACurrentMediaTime();
 }
 
 void spin_set(RXNode* n) {
-    double now = CACurrentMediaTime();
-    n.spin_base = fmod(spin_angle(n), 2 * M_PI);
+    const double now = spin_now();
+    n.spin_base = fmod(spin_angle_at(n, now), 2 * M_PI);
     n.spin_t0 = now;
     n.spin_period = MAX(0, num(n, P::spin, 0) / 1000);
 }

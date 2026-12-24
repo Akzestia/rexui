@@ -93,8 +93,8 @@ func readUsage() {
 
 let rexCLI: String? = [
     home + "/Applications/Rex UI.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
-    "/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
     "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
+    "/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
 ].first { fm.isExecutableFile(atPath: $0) }
 
 let claudePath: String =

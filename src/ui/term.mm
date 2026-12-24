@@ -7,6 +7,7 @@
 
 #include "base/rexapi.h"
 #include "core/term/contrast.h"
+#include "core/term/fit.h"
 #include "core/term/link.h"
 #include "core/term/vt.h"
 #include "gpu/cells.h"
@@ -20,6 +21,7 @@
 #include <unistd.h>
 #include <cerrno>
 #include <memory>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -34,10 +36,18 @@ struct Face {
     CGGlyph ascii[128] = {};
 };
 
+struct FoundGlyph {
+    CTFontRef font = nullptr;
+    CGGlyph glyph = 0;
+    bool stroke = false, emoji = false;
+    rx::term::GlyphBox box;
+};
+
 struct Fonts {
     Face face[4];
-    CGFloat ascent = 0, descent = 0;
-    std::unordered_map<char32_t, std::pair<CTFontRef, CGGlyph>> fallback;
+    CGFloat ascent = 0, descent = 0, gap = 0, cap = 0, ex = 0, advance = 0, under = 0, line = 0;
+    CGFloat ideograph = 0;
+    std::unordered_map<uint32_t, FoundGlyph> found;
 };
 
 void fill_ascii(Face& f) {
@@ -47,6 +57,26 @@ void fill_ascii(Face& f) {
     CTFontGetGlyphsForCharacters(f.font, u, f.ascii, 128);
 }
 
+void text_context(CGContextRef c) {
+    CGContextSetShouldSmoothFonts(c, false);
+    CGContextSetAllowsFontSubpixelPositioning(c, true);
+    CGContextSetShouldSubpixelPositionFonts(c, true);
+    CGContextSetAllowsFontSubpixelQuantization(c, false);
+    CGContextSetShouldSubpixelQuantizeFonts(c, false);
+}
+
+CGFloat ideograph_of(CTFontRef f) {
+    const UniChar water = 0x6C34;
+    CGGlyph g = 0;
+    if (!CTFontGetGlyphsForCharacters(f, &water, &g, 1) || !g)
+        return 0;
+    CGSize adv = {};
+    CTFontGetAdvancesForGlyphs(f, kCTFontOrientationHorizontal, &g, &adv, 1);
+    return CTFontGetBoundingRectsForGlyphs(f, kCTFontOrientationHorizontal, &g, nullptr, 1).size.width > adv.width
+        ? 0
+        : adv.width;
+}
+
 Fonts* fonts_at(NSString* name, CGFloat px) {
     static auto& cache = *new std::unordered_map<uint64_t, Fonts*>;
     uint64_t key = (uint64_t(name.hash) << 16) ^ uint64_t(px * 64);
@@ -54,7 +84,9 @@ Fonts* fonts_at(NSString* name, CGFloat px) {
         return it->second;
     auto* F = new Fonts;
     CTFontRef base = CTFontCreateWithName((__bridge CFStringRef)name, px, nullptr);
-    F->ascent = CTFontGetAscent(base), F->descent = CTFontGetDescent(base);
+    F->ascent = CTFontGetAscent(base), F->descent = CTFontGetDescent(base), F->gap = CTFontGetLeading(base);
+    F->cap = CTFontGetCapHeight(base), F->ex = CTFontGetXHeight(base), F->under = CTFontGetUnderlinePosition(base),
+    F->line = CTFontGetUnderlineThickness(base);
     static const CGAffineTransform shear = {1, 0, 0.2, 1, 0, 0};
     for (int i = 0; i < 4; i++) {
         CTFontSymbolicTraits want = ((i & 1) ? kCTFontBoldTrait : 0) | ((i & 2) ? kCTFontItalicTrait : 0);
@@ -74,8 +106,182 @@ Fonts* fonts_at(NSString* name, CGFloat px) {
         fill_ascii(F->face[i]);
     }
     CFRelease(base);
+    {
+        const Face& f = F->face[0];
+        CGSize adv = {};
+        CTFontGetAdvancesForGlyphs(f.font, kCTFontOrientationHorizontal, &f.ascii['M'], &adv, 1);
+        F->advance = adv.width;
+        F->ideograph = ideograph_of(f.font);
+        if (F->ideograph <= 0) {
+            const CGRect all = CTFontGetBoundingRectsForGlyphs(f.font, kCTFontOrientationHorizontal, f.ascii + 0x21,
+                                                               nullptr, 0x7F - 0x21);
+            F->ideograph = MIN(all.size.height, 2 * F->advance);
+        }
+    }
     cache[key] = F;
     return F;
+}
+
+rx::term::CellFit cell_of(const Fonts* F, int cw, int ch) {
+    return rx::term::cell_fit(F->ascent, F->descent, F->gap, F->cap, F->advance, cw, ch);
+}
+
+struct LinesAt {
+    CGFloat thick, under, strike;
+};
+LinesAt lines_of(const Fonts* F, const rx::term::CellFit& m) {
+    const CGFloat thick = MAX(1, ceil(F->line)), top = m.height - m.baseline;
+    return {thick, m.height - round(top - F->under) - thick, m.height - round(top - (F->ex + F->line) / 2) - thick};
+}
+
+struct CarriedFonts {
+    CTFontDescriptorRef icons = nullptr, symbols[4] = {};
+};
+const CarriedFonts& carried_fonts() {
+    static const CarriedFonts carried = [] {
+        CarriedFonts c;
+        NSString* dir = [[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:RXNS(RXN_184)]
+            stringByAppendingPathComponent:@"Contents/Resources"];
+        for (NSString* f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
+            if (![f.pathExtension isEqualToString:@"ttf"])
+                continue;
+            NSArray* all = CFBridgingRelease(CTFontManagerCreateFontDescriptorsFromURL(
+                (__bridge CFURLRef)[NSURL fileURLWithPath:[dir stringByAppendingPathComponent:f]]));
+            if (!all.count)
+                continue;
+            CTFontDescriptorRef d = (CTFontDescriptorRef)CFRetain((__bridge CTFontDescriptorRef)all[0]);
+            CTFontRef font = CTFontCreateWithFontDescriptor(d, 12, nullptr);
+            const UniChar folder = 0xF07B;
+            CGGlyph g = 0;
+            const CTFontSymbolicTraits t = CTFontGetSymbolicTraits(font);
+            CTFontDescriptorRef& to = CTFontGetGlyphsForCharacters(font, &folder, &g, 1) && g
+                ? c.icons
+                : c.symbols[((t & kCTFontBoldTrait) ? 1 : 0) | ((t & kCTFontItalicTrait) ? 2 : 0)];
+            CFRelease(font);
+            if (to)
+                CFRelease(d);
+            else
+                to = d;
+        }
+        return c;
+    }();
+    return carried;
+}
+
+id discover(char32_t cp, const UniChar* u, CFIndex len, CGFloat px) {
+    CFCharacterSetRef set = CFCharacterSetCreateWithCharactersInRange(nullptr, CFRangeMake(CFIndex(cp), 1));
+    CTFontDescriptorRef want = CTFontDescriptorCreateWithAttributes(
+        (__bridge CFDictionaryRef) @{(id)kCTFontCharacterSetAttribute: (__bridge id)set});
+    CTFontCollectionRef all =
+        CTFontCollectionCreateWithFontDescriptors((__bridge CFArrayRef) @[(__bridge id)want], nullptr);
+    NSArray* found = CFBridgingRelease(CTFontCollectionCreateMatchingFontDescriptors(all));
+    CFRelease(all), CFRelease(want), CFRelease(set);
+    id best = nil;
+    uint32_t top = 0;
+    for (id o in found) {
+        id font = CFBridgingRelease(CTFontCreateWithFontDescriptor((__bridge CTFontDescriptorRef)o, px, nullptr));
+        CTFontRef f = (__bridge CTFontRef)font;
+        CGGlyph g[2] = {0, 0};
+        const CTFontSymbolicTraits t = CTFontGetSymbolicTraits(f);
+        if (!CTFontGetGlyphsForCharacters(f, u, g, len) || !g[0] || (t & kCTFontTraitColorGlyphs))
+            continue;
+        NSDictionary* traits = CFBridgingRelease(CTFontCopyTraits(f));
+        NSString* style = CFBridgingRelease(CTFontCopyName(f, kCTFontStyleNameKey));
+        const uint32_t score = 1u << 31 | uint32_t(!!(t & kCTFontMonoSpaceTrait)) << 30
+            | uint32_t([style caseInsensitiveCompare:@"Regular"] == NSOrderedSame) << 29
+            | uint32_t(!(t & kCTFontItalicTrait)) << 28
+            | uint32_t(fabs([traits[(id)kCTFontWeightTrait] doubleValue]) < 0.01) << 27
+            | uint32_t(MIN(CTFontGetGlyphCount(f), CFIndex(0xFFFF)));
+        if (score > top)
+            best = font, top = score;
+    }
+    return best;
+}
+
+id matched(const Fonts* F, id font) {
+    if (!font)
+        return nil;
+    CTFontRef f = (__bridge CTFontRef)font;
+    const CGFloat px = CTFontGetSize(f), wide = ideograph_of(f), ex = CTFontGetXHeight(f), cap = CTFontGetCapHeight(f);
+    const CGFloat k = wide > 0 ? F->ideograph / wide : ex > 0 ? F->ex / ex : cap > 0 ? F->cap / cap : 1;
+    return k > 0.2 && k < 5 ? CFBridgingRelease(CTFontCreateCopyWithAttributes(f, px * k, nullptr, nullptr)) : font;
+}
+
+constexpr bool is_cjk(char32_t c) {
+    return (c >= 0x1100 && c <= 0x11FF) || (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7FF)
+        || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF00 && c <= 0xFFEF)
+        || (c >= 0x20000 && c <= 0x3FFFF);
+}
+
+const FoundGlyph& glyph_of(Fonts* F, char32_t cp, int style, bool wide) {
+    const uint32_t key = uint32_t(cp) | uint32_t(style) << 24;
+    if (auto it = F->found.find(key); it != F->found.end())
+        return it->second;
+    UniChar u[2];
+    const CFIndex len = CFStringGetSurrogatePairForLongCharacter(cp, u) ? 2 : 1;
+    if (len == 1)
+        u[0] = UniChar(cp);
+    const CGFloat px = CTFontGetSize(F->face[0].font);
+    FoundGlyph out;
+    auto take = [&](id font) {
+        CGGlyph g[2] = {0, 0};
+        if (!font || !CTFontGetGlyphsForCharacters((__bridge CTFontRef)font, u, g, len) || !g[0])
+            return false;
+        out.font = (CTFontRef)CFBridgingRetain(font), out.glyph = g[0];
+        return true;
+    };
+    auto system = [&]() -> id {
+        NSString* s = [NSString stringWithCharacters:u length:NSUInteger(len)];
+        return CFBridgingRelease(CTFontCreateForString(F->face[0].font, (__bridge CFStringRef)s, CFRangeMake(0, len)));
+    };
+    auto carried = [&](CTFontDescriptorRef d) -> id {
+        return d ? CFBridgingRelease(CTFontCreateWithFontDescriptor(d, px, nullptr)) : nil;
+    };
+    if (take((__bridge id)F->face[style].font)) {
+        out.stroke = F->face[style].stroke;
+    } else {
+        if (wide) {
+            id f = system();
+            if (CTFontGetSymbolicTraits((__bridge CTFontRef)f) & kCTFontTraitColorGlyphs)
+                out.emoji = take(f);
+        }
+        const CarriedFonts& c = carried_fonts();
+        CTFontDescriptorRef symbols = c.symbols[style] ?: c.symbols[0];
+        if (!out.font && !take(carried(c.icons)) && !take(matched(F, carried(symbols)))) {
+            id f = is_cjk(cp) ? nil : discover(cp, u, len, px);
+            take(matched(F, f ?: system()));
+        }
+    }
+    if (out.font) {
+        const CGRect b =
+            CTFontGetBoundingRectsForGlyphs(out.font, kCTFontOrientationHorizontal, &out.glyph, nullptr, 1);
+        out.box = {b.origin.x, b.origin.y, b.size.width, b.size.height};
+    }
+    return F->found.emplace(key, out).first->second;
+}
+
+void draw_found(CGContextRef c, const FoundGlyph& g, char32_t cp, const rx::term::CellFit& m, int cells, CGFloat x,
+                CGFloat y) {
+    if (!g.font || g.box.w <= 0 || g.box.h <= 0)
+        return;
+    rx::term::GlyphBox b = rx::term::fit_glyph(rx::term::fit_of(cp, g.emoji), g.box, m, cells);
+    if (g.emoji) {
+        const double r = round(b.x + b.w), t = round(b.y + b.h);
+        b.x = round(b.x), b.y = round(b.y), b.w = r - b.x, b.h = t - b.y;
+    }
+    CGContextSaveGState(c);
+    CGContextSetInterpolationQuality(c, kCGInterpolationHigh);
+    CGContextSetTextDrawingMode(c, g.stroke ? kCGTextFillStroke : kCGTextFill);
+    CGContextTranslateCTM(c, x + b.x, y + b.y);
+    CGContextScaleCTM(c, b.w / g.box.w, b.h / g.box.h);
+    const CGPoint at = CGPointMake(-g.box.x, -g.box.y);
+    CTFontDrawGlyphs(g.font, &g.glyph, &at, 1, c);
+    CGContextRestoreGState(c);
+}
+
+int cells_at(const TermCell* r, int cols, int x, int step) {
+    return rx::term::fit_cells(r[x].cp, step, x > 0 ? r[x - 1].cp : 0, x + step < cols ? r[x + step].cp : 0,
+                               x + step >= cols);
 }
 
 constexpr uint16_t kBox[128] = {
@@ -190,7 +396,7 @@ void set_fill(CGContextRef c, uint32_t rgb, CGFloat a = 1) {
 
 double text_min_contrast() {
     NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
-    NSString* k = RXNS(RXN_178);
+    NSString* k = RXNS(RXN_187);
     return [d objectForKey:k] && ![d boolForKey:k] ? 1 : 4.5;
 }
 
@@ -267,8 +473,10 @@ CF_RETURNS_RETAINED CGImageRef term_picture(const Terminal& t, Fonts* F, int cw,
             return t.palette_rgb(uint8_t(col & 0xFF));
         return fallback;
     };
-    CGFloat base = floor((ch - (F->ascent + F->descent)) / 2 + F->descent);
-    CGContextSetShouldSmoothFonts(c, false);
+    const rx::term::CellFit fit = cell_of(F, cw, ch);
+    const LinesAt lines = lines_of(F, fit);
+    const CGFloat base = fit.baseline;
+    text_context(c);
     CGContextSetLineWidth(c, 0.5);
     draw_images(c, t, images, cw, ch, H, back, true);
     for (int y = y_from; y < y_to; y++) {
@@ -378,31 +586,22 @@ CF_RETURNS_RETAINED CGImageRef term_picture(const Terminal& t, Fonts* F, int cw,
                     CGContextSetTextMatrix(c, CGAffineTransformIdentity);
                     CFRelease(line2), CFRelease(as), CFRelease(s);
                 } else {
-                    auto it = F->fallback.find(cell.cp);
-                    if (it == F->fallback.end()) {
-                        CFStringRef s = CFStringCreateWithCharacters(nullptr, u, len);
-                        CTFontRef ff = CTFontCreateForString(F->face[0].font, s, CFRangeMake(0, len));
-                        CGGlyph g[2] = {0, 0};
-                        CTFontGetGlyphsForCharacters(ff, u, g, len);
-                        CFRelease(s);
-                        it = F->fallback.emplace(cell.cp, std::make_pair(ff, g[0])).first;
-                    }
-                    if (it->second.second) {
-                        CGPoint at = CGPointMake(px, bottom + base);
-                        CGContextSetTextDrawingMode(c, kCGTextFill);
-                        CTFontDrawGlyphs(it->second.first, &it->second.second, &at, 1, c);
-                    }
+                    if (f.stroke)
+                        CGContextSetRGBStrokeColor(c, ((fg >> 16) & 0xFF) / 255.0, ((fg >> 8) & 0xFF) / 255.0,
+                                                   (fg & 0xFF) / 255.0, 1);
+                    draw_found(c, glyph_of(F, cell.cp, style, step > 1), cell.cp, fit, cells_at(r, t.cols(), x, step),
+                               px, bottom);
                 }
             }
             if (cell.attrs & (rx::term::kUnderline | rx::term::kStrike | rx::term::kOverline)) {
-                CGFloat w = (e - x) * cw, thick = MAX(1, round(ch / 16.0));
+                CGFloat w = (e - x) * cw, thick = lines.thick;
                 if (cell.attrs & rx::term::kUnderline) {
-                    CGContextFillRect(c, Rect{{px, bottom + base - 2 * thick}, {w, thick}});
+                    CGContextFillRect(c, Rect{{px, bottom + lines.under}, {w, thick}});
                     if (cell.underline == 2)
-                        CGContextFillRect(c, Rect{{px, bottom + base - 4 * thick}, {w, thick}});
+                        CGContextFillRect(c, Rect{{px, bottom + lines.under - 2 * thick}, {w, thick}});
                 }
                 if (cell.attrs & rx::term::kStrike)
-                    CGContextFillRect(c, Rect{{px, bottom + floor(ch / 2)}, {w, thick}});
+                    CGContextFillRect(c, Rect{{px, bottom + lines.strike}, {w, thick}});
                 if (cell.attrs & rx::term::kOverline)
                     CGContextFillRect(c, Rect{{px, bottom + ch - thick}, {w, thick}});
             }
@@ -413,12 +612,12 @@ CF_RETURNS_RETAINED CGImageRef term_picture(const Terminal& t, Fonts* F, int cw,
     if (!back && t.cursor_visible() && t.cursor_y() >= y_from && t.cursor_y() < y_to && t.cursor_x() < t.cols()) {
         uint32_t cc = t.cursor_rgb() != Terminal::kUnset ? t.cursor_rgb() : dfg;
         CGFloat bottom = H - (t.cursor_y() + 1) * ch, px = t.cursor_x() * cw;
-        CGFloat thick = MAX(1, round(ch / 16.0));
+        CGFloat thick = lines.thick;
         set_fill(c, cc);
         if (focused && shape == Terminal::CursorShape::bar) {
             CGContextFillRect(c, Rect{{px, bottom}, {thick, CGFloat(ch)}});
         } else if (focused && shape == Terminal::CursorShape::underline) {
-            CGContextFillRect(c, Rect{{px, bottom + base - 2 * thick}, {CGFloat(cw), thick}});
+            CGContextFillRect(c, Rect{{px, bottom + lines.under}, {CGFloat(cw), thick}});
         } else if (focused) {
             CGContextFillRect(c, Rect{{px, bottom}, {CGFloat(cw), CGFloat(ch)}});
             const TermCell& under = t.row(t.cursor_y())[t.cursor_x()];
@@ -471,7 +670,7 @@ const GlyphSlot& glyph_slot(const GlyphKey& key, int cw, int ch, int step, Draw 
         CGBitmapContextCreate(px.data(), size_t(W), size_t(H), 8, size_t(W) * 4, srgb,
                               uint32_t(kCGImageAlphaPremultipliedFirst) | uint32_t(kCGBitmapByteOrder32Little));
     if (c) {
-        CGContextSetShouldSmoothFonts(c, false);
+        text_context(c);
         CGContextSetLineWidth(c, 0.5);
         CGContextSetRGBFillColor(c, 1, 1, 1, 1);
         CGContextSetRGBStrokeColor(c, 1, 1, 1, 1);
@@ -527,7 +726,9 @@ void term_cells(const Terminal& t, Fonts* F, int cw, int ch, bool focused, Termi
             return t.palette_rgb(uint8_t(col & 0xFF));
         return fallback;
     };
-    const CGFloat base = floor((ch - (F->ascent + F->descent)) / 2 + F->descent);
+    const rx::term::CellFit fit = cell_of(F, cw, ch);
+    const LinesAt lines = lines_of(F, fit);
+    const CGFloat base = fit.baseline;
     const uint64_t fonts = uint64_t(uintptr_t(F));
     auto solid = [&](CGFloat x, CGFloat yup, CGFloat w, CGFloat h, simd_float4 color) {
         out.push_back(
@@ -661,37 +862,24 @@ void term_cells(const Terminal& t, Fonts* F, int cw, int ch, bool focused, Termi
                                    }),
                         px, top, color);
                 } else {
-                    auto it = F->fallback.find(cell.cp);
-                    if (it == F->fallback.end()) {
-                        CFStringRef s = CFStringCreateWithCharacters(nullptr, u, len);
-                        CTFontRef ff = CTFontCreateForString(F->face[0].font, s, CFRangeMake(0, len));
-                        CGGlyph g[2] = {0, 0};
-                        CTFontGetGlyphsForCharacters(ff, u, g, len);
-                        CFRelease(s);
-                        it = F->fallback.emplace(cell.cp, std::make_pair(ff, g[0])).first;
-                    }
-                    if (it->second.second) {
-                        CTFontRef ff = it->second.first;
-                        const CGGlyph g = it->second.second;
-                        put(glyph_slot(key(GlyphKind::fallback, cell.cp, 0, 0, 0, step), cw, ch, step,
-                                       [&](CGContextRef c, CGFloat gx, CGFloat gy) {
-                                           CGPoint at = CGPointMake(gx, gy + base);
-                                           CGContextSetTextDrawingMode(c, kCGTextFill);
-                                           CTFontDrawGlyphs(ff, &g, &at, 1, c);
-                                       }),
-                            px, top, color);
-                    }
+                    const int cells = cells_at(r, t.cols(), x, step);
+                    put(glyph_slot(key(GlyphKind::fallback, cell.cp, 0, 0, style, cells), cw, ch, cells,
+                                   [&](CGContextRef c, CGFloat gx, CGFloat gy) {
+                                       draw_found(c, glyph_of(F, cell.cp, style, step > 1), cell.cp, fit, cells, gx,
+                                                  gy);
+                                   }),
+                        px, top, color);
                 }
             }
             if (cell.attrs & (rx::term::kUnderline | rx::term::kStrike | rx::term::kOverline)) {
-                CGFloat w = (e - x) * cw, thick = MAX(1, round(ch / 16.0));
+                CGFloat w = (e - x) * cw, thick = lines.thick;
                 if (cell.attrs & rx::term::kUnderline) {
-                    solid(px, bottom + base - 2 * thick, w, thick, color);
+                    solid(px, bottom + lines.under, w, thick, color);
                     if (cell.underline == 2)
-                        solid(px, bottom + base - 4 * thick, w, thick, color);
+                        solid(px, bottom + lines.under - 2 * thick, w, thick, color);
                 }
                 if (cell.attrs & rx::term::kStrike)
-                    solid(px, bottom + floor(ch / 2), w, thick, color);
+                    solid(px, bottom + lines.strike, w, thick, color);
                 if (cell.attrs & rx::term::kOverline)
                     solid(px, bottom + ch - thick, w, thick, color);
             }
@@ -701,11 +889,11 @@ void term_cells(const Terminal& t, Fonts* F, int cw, int ch, bool focused, Termi
     if (!back && t.cursor_visible() && t.cursor_y() < t.rows() && t.cursor_x() < t.cols()) {
         uint32_t cc = t.cursor_rgb() != Terminal::kUnset ? t.cursor_rgb() : dfg;
         CGFloat bottom = H - (t.cursor_y() + 1) * ch, px = t.cursor_x() * cw;
-        CGFloat thick = MAX(1, round(ch / 16.0));
+        CGFloat thick = lines.thick;
         if (focused && shape == Terminal::CursorShape::bar) {
             solid(px, bottom, thick, ch, rgba(cc));
         } else if (focused && shape == Terminal::CursorShape::underline) {
-            solid(px, bottom + base - 2 * thick, cw, thick, rgba(cc));
+            solid(px, bottom + lines.under, cw, thick, rgba(cc));
         } else if (focused) {
             solid(px, bottom, cw, ch, rgba(cc));
             const TermCell& under = t.row(t.cursor_y())[t.cursor_x()];
@@ -817,28 +1005,56 @@ static Grid snapshot_now(NSString* session, NSString* block, int lines = 0) {
     int cols = int_of(size[@"columns"]), rows = int_of(size[@"rows"]);
     if (cols < 1 || rows < 1)
         return g;
-    NSDictionary* vt = block_method(
-        session, block, @"format", @{
-            @"format": @"vt",
-            @"extra_palette": @YES,
-            @"extra_cursor": @YES,
-            @"extra_modes": @YES,
-            @"extra_tabstops": @YES,
-            @"extra_charsets": @YES,
-            @"extra_scrolling_region": @YES,
-            @"extra_style": @YES
-        });
+    static constexpr int kPart = 960 * 1024;
+    NSMutableDictionary* ask = [@{
+        @"format": @"vt",
+        @"extra_palette": @YES,
+        @"extra_cursor": @YES,
+        @"extra_modes": @YES,
+        @"extra_tabstops": @YES,
+        @"extra_charsets": @YES,
+        @"extra_scrolling_region": @YES,
+        @"extra_style": @YES,
+        @"max_bytes": @(kPart)
+    } mutableCopy];
+    NSDictionary* vt = block_method(session, block, @"format", ask);
+    if (!vt) {
+        [ask removeObjectForKey:@"max_bytes"];
+        vt = block_method(session, block, @"format", ask);
+    }
     NSString* content = vt[@"content"];
     if (![content isKindOfClass:NSString.class])
         return g;
     auto t = Terminal::make(cols, rows, lines);
     if (!t)
         return g;
-    g.term = std::make_shared<Terminal>(std::move(*t));
-    g.links = std::make_shared<Links>();
-    g.term->on_link(Links::add, g.links.get());
-    NSData* bytes = [content dataUsingEncoding:NSUTF8StringEncoding];
-    g.term->feed(std::span<const uint8_t>((const uint8_t*)bytes.bytes, bytes.length));
+    auto term = std::make_shared<Terminal>(std::move(*t));
+    auto links = std::make_shared<Links>();
+    term->on_link(Links::add, links.get());
+    auto feed = [&](NSString* part) -> NSUInteger {
+        NSData* bytes = [part dataUsingEncoding:NSUTF8StringEncoding];
+        term->feed(std::span<const uint8_t>((const uint8_t*)bytes.bytes, bytes.length));
+        return bytes.length;
+    };
+    NSUInteger at = feed(content);
+    if (NSNumber* more = vt[@"id"]; [more isKindOfClass:NSNumber.class]) {
+        for (bool eof = false; !eof;) {
+            @autoreleasepool {
+                NSDictionary* r = block_method(
+                    session, block, @"blob_read",
+                    @{@"id": more,
+                      @"offset": @(at),
+                      @"max_bytes": @(kPart)});
+                NSString* data = r[@"data"];
+                eof = [r[@"eof"] isEqual:@YES];
+                if (![data isKindOfClass:NSString.class] || (!data.length && !eof))
+                    return g;
+                at += feed(data);
+            }
+        }
+    }
+    g.term = std::move(term);
+    g.links = std::move(links);
     g.cell_w = int_of(size[@"cell_width_px"]);
     g.cell_h = int_of(size[@"cell_height_px"]);
     return g;
@@ -846,8 +1062,8 @@ static Grid snapshot_now(NSString* session, NSString* block, int lines = 0) {
 
 static Fonts* fonts_for(int cell_h, CGFloat scale) {
     NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
-    NSString* name = [d stringForKey:RXNS(RXN_174)] ?: @"Menlo";
-    double pt = [d doubleForKey:RXNS(RXN_175)] ?: 12;
+    NSString* name = [d stringForKey:RXNS(RXN_180)] ?: @"Menlo";
+    double pt = [d doubleForKey:RXNS(RXN_181)] ?: 12;
     CGFloat px = pt * scale;
     Fonts* F = fonts_at(name, px);
     CGFloat natural = ceil(F->ascent + F->descent);
@@ -880,9 +1096,9 @@ struct TermPicture {
 
 static Terminal::CursorShape shape_of(const Terminal& t) {
     NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
-    if (t.cursor_shape() != Terminal::CursorShape::unset && ![d boolForKey:RXNS(RXN_177)])
+    if (t.cursor_shape() != Terminal::CursorShape::unset && ![d boolForKey:RXNS(RXN_186)])
         return t.cursor_shape();
-    NSString* pref = [d stringForKey:RXNS(RXN_176)];
+    NSString* pref = [d stringForKey:RXNS(RXN_185)];
     return [pref isEqual:@"bar"]      ? Terminal::CursorShape::bar
         : [pref isEqual:@"underline"] ? Terminal::CursorShape::underline
                                       : Terminal::CursorShape::block;
@@ -1026,6 +1242,12 @@ struct Stream {
     bool dirty = false, draw_queued = false, heal_queued = false, wrote = false;
     bool resized = false;
     double drawn_at = 0, wrote_at = 0, healed_at = 0;
+    double heal_every = 3;
+    int unread = 0;
+    double resized_at = 0;
+    double live_shown_at = 0;
+    bool synced = false;
+    bool pinned = false;
     int retries = 0;
 };
 
@@ -1180,6 +1402,7 @@ void on_message(void* ctx, std::string_view json) {
         if (s->grid.term && cols > 0 && rows > 0 && (cols != s->grid.term->cols() || rows != s->grid.term->rows())) {
             (void)s->grid.term->resize(cols, rows);
             s->resized = true;
+            s->resized_at = now_s();
         }
         if (int_of(o[@"cell_width_px"]) > 0)
             s->grid.cell_w = int_of(o[@"cell_width_px"]);
@@ -1443,12 +1666,20 @@ void schedule_draw(Stream* s) {
     });
 }
 
+void screen_unread(Stream* s) {
+    if (s->unread++ == 0)
+        rexui_log_file([NSString stringWithFormat:@"term: %@: its screen couldn't be read; trying again", s->block]);
+    s->heal_every = MIN(60, 3 << MIN(s->unread, 5));
+    s->resized = true;
+    schedule_heal(s);
+}
+
 void heal_now(Stream* s) {
     s->heal_queued = false;
     if (s->gone)
         return;
     double now = now_s();
-    bool quiet = now - s->wrote_at >= 1, spaced = now - s->healed_at >= 3;
+    bool quiet = now - s->wrote_at >= 1, spaced = now - s->healed_at >= s->heal_every;
     if (!s->wrote && !s->resized)
         return;
     if (!quiet || !spaced)
@@ -1457,7 +1688,9 @@ void heal_now(Stream* s) {
     s->healed_at = now;
     Grid g = snapshot_now(s->session, s->block, s->input ? kInputLines : 0);
     if (!g.term)
-        return;
+        return screen_unread(s);
+    s->unread = 0;
+    s->heal_every = MAX(3, (now_s() - now) * 40);
     if (!g.cell_w)
         g.cell_w = s->grid.cell_w;
     if (!g.cell_h)
@@ -1476,7 +1709,8 @@ void schedule_heal(Stream* s) {
         return;
     s->heal_queued = true;
     std::string key = s->block.UTF8String;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), term_queue(), ^{
+    const double wait = MAX(1, s->healed_at + s->heal_every - now_s());
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(wait * NSEC_PER_SEC)), term_queue(), ^{
         auto it = g_streams.find(key);
         if (it != g_streams.end() && it->second == s)
             heal_now(s);
@@ -1486,7 +1720,18 @@ void schedule_heal(Stream* s) {
 void feed_live(Stream* s, std::string_view bytes) {
     if (!s->grid.term)
         return;
+    for (size_t at = bytes.rfind("\x1b[?2026"); at != std::string_view::npos && at + 8 < bytes.size();) {
+        if (bytes[at + 8] == 'h')
+            s->synced = true;
+        else if (bytes[at + 8] == 'l')
+            s->synced = false;
+        break;
+    }
+    const uint64_t scrolled_before = s->grid.term->scrolled();
     s->grid.term->feed(bytes);
+    if (s->pinned && s->back > 0)
+        s->back = int(MIN(uint64_t(s->back) + (s->grid.term->scrolled() - scrolled_before),
+                          uint64_t(s->grid.term->scrollback())));
     if (s->grid.term->cleared() != s->cleared_seen) {
         s->cleared_seen = s->grid.term->cleared();
         bool alt = s->grid.term->alternate();
@@ -1564,6 +1809,8 @@ void stream_binary(Stream* s, std::string_view d) {
         s->skipped.clear();
         feed_live(s, rest);
         s->wrote = false;
+        if (!s->grid.term)
+            screen_unread(s);
         return;
     }
     case Stream::State::live:
@@ -1713,7 +1960,16 @@ static void stream_drop(NSString* block) {
     });
 }
 
-static constexpr CGFloat kPadX = 10, kPadY = 5;
+static CGFloat pad_of(NSString* pref, CGFloat unset) {
+    NSNumber* n = [NSUserDefaults.standardUserDefaults objectForKey:pref];
+    return [n isKindOfClass:NSNumber.class] ? MAX(0, n.doubleValue) : unset;
+}
+static CGFloat pad_x(void) {
+    return pad_of(RXNS(RXN_182), 10);
+}
+static CGFloat pad_y(void) {
+    return pad_of(RXNS(RXN_183), 6);
+}
 
 @interface RXTermPane : RXLayer
 @property(nonatomic, copy) NSString* block;
@@ -1724,6 +1980,7 @@ static constexpr CGFloat kPadX = 10, kPadY = 5;
 @property(nonatomic, strong) NSMutableArray<CALayer*>* rowLayers;
 @property(nonatomic) bool drawn;
 @property(nonatomic, strong) CALayer* up;
+@property(nonatomic, strong) CALayer* border;
 @property(nonatomic) bool focused;
 @property(nonatomic) bool again;
 @property(nonatomic) TermPicture shown;
@@ -1785,6 +2042,36 @@ static CGFloat term_scale(void) {
 }
 
 static void fetch_pane(RXTermPane* p);
+
+struct RexBorder {
+    CGFloat width = 0;
+    CGFloat radius = 0;
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    bool operator==(const RexBorder&) const = default;
+};
+static RexBorder g_rex_border;
+
+static void style_border(RXTermPane* p) {
+    const RexBorder& k = g_rex_border;
+    if (k.width <= 0) {
+        if (p.border && !p.border.hidden)
+            p.border.hidden = YES;
+        return;
+    }
+    if (!p.border) {
+        p.border = [RXLayer layer];
+        p.border.zPosition = 5;
+        [p addSublayer:p.border];
+    }
+    p.border.hidden = NO;
+    p.border.frame = p.bounds;
+    p.border.borderWidth = k.width;
+    CGColorRef c = CGColorCreateSRGB(k.r, k.g, k.b, k.a);
+    p.border.borderColor = c;
+    CGColorRelease(c);
+    p.border.cornerRadius = k.radius;
+    p.border.cornerCurve = kCACornerCurveContinuous;
+}
 static void term_input_gone(RXTermInput* i);
 
 static void place_pane(RXTermPane* p, CGRect f) {
@@ -1797,6 +2084,8 @@ static void place_pane(RXTermPane* p, CGRect f) {
         p.clip.frame = in;
     if (p.up && !CGRectEqualToRect(p.up.frame, in))
         p.up.frame = in;
+    if (p.border && !CGRectEqualToRect(p.border.frame, in))
+        p.border.frame = in;
 }
 static void place_node(RXTermTab* t, NSDictionary* n, CGRect f) {
     if (![n isKindOfClass:NSDictionary.class])
@@ -1882,12 +2171,14 @@ static void walk_layout(RXTermTab* t, NSDictionary* n, NSString* focused, NSMuta
         p.clip.masksToBounds = YES;
         p.cells = [RXLayer layer];
         p.cells.anchorPoint = CGPointZero;
-        p.cells.position = CGPointMake(kPadX, kPadY);
+        p.cells.position = CGPointMake(pad_x(), pad_y());
         p.cells.contentsGravity = kCAGravityResize;
         [p.clip addSublayer:p.cells];
         [p addSublayer:p.clip];
         [t addSublayer:p];
         t.panes[b] = p;
+        if (!t.input)
+            style_border(p);
     }
     p.z = z;
     bool f = [b isEqual:focused];
@@ -2069,6 +2360,10 @@ static void term_sweep_soon(void) {
 @property(nonatomic) bool busy, again, started;
 @property(nonatomic) CGSize size;
 @property(nonatomic) uint64_t gen;
+@property(nonatomic, copy) NSString* session;
+@property(nonatomic) int wantCols, wantRows, sentCols, sentRows;
+@property(nonatomic) double sentAt;
+@property(nonatomic) bool sendQueued;
 @end
 @implementation RXLiveDrag
 - (void)dealloc {
@@ -2079,8 +2374,114 @@ static void term_sweep_soon(void) {
 static NSMutableDictionary<NSString*, RXLiveDrag*>* g_live;
 static uint64_t g_live_gen;
 
+static NSMutableDictionary<NSString*, NSString*>* g_owned;
+static int g_live_resizes;
+
+static dispatch_queue_t owner_queue(void) {
+    static dispatch_queue_t q = dispatch_queue_create("rexui.term.owner", DISPATCH_QUEUE_SERIAL);
+    return q;
+}
+
+static std::set<std::string>& g_live_attached = *new std::set<std::string>;
+static void live_detach(NSString* session) {
+    if (!g_live_attached.erase(session.UTF8String))
+        return;
+    if (!api_call("session.detach", @{@"session_id": session}))
+        rexui_log_file([NSString stringWithFormat:@"term: not detached from %@ after the drag", session]);
+}
+
+static void live_size_send(RXLiveDrag* d) {
+    d.sendQueued = false;
+    if (g_live[d.block] != d || (d.wantCols == d.sentCols && d.wantRows == d.sentRows))
+        return;
+    d.sentCols = d.wantCols, d.sentRows = d.wantRows;
+    d.sentAt = CACurrentMediaTime();
+    NSString *session = d.session, *block = d.block;
+    const int cols = d.sentCols, rows = d.sentRows;
+    const bool take = !g_owned[block];
+    if (take) {
+        if (!g_owned)
+            g_owned = [NSMutableDictionary dictionary];
+        g_owned[block] = session;
+    }
+    g_live_resizes++;
+    dispatch_async(owner_queue(), ^{
+        auto said = [](const char* method, NSDictionary* args) -> std::string {
+            NSData* json = [NSJSONSerialization dataWithJSONObject:args options:0 error:nil];
+            auto r = rx::rexapi::call(method, std::string_view((const char*)json.bytes, json.length));
+            return r.ok ? std::string() : (r.code.empty() ? r.error : r.code + ": " + r.error);
+        };
+        if (take) {
+            if (!g_live_attached.count(session.UTF8String)) {
+                std::string a = said("session.attach", @{@"session_id": session});
+                if (a.empty())
+                    g_live_attached.insert(session.UTF8String);
+                else
+                    rexui_log_file([NSString
+                        stringWithFormat:@"term: not attached to %@ for the drag's resize: %s", session, a.c_str()]);
+            }
+            std::string why = said(
+                "session.own_block",
+                @{@"session_id": session,
+                  @"block_ids": @[block],
+                  @"mode": @"take"});
+            if (!why.empty())
+                rexui_log_file(
+                    [NSString stringWithFormat:@"term: %@ not taken for the drag's resize: %s", block, why.c_str()]);
+        }
+        std::string why = said(
+            "block.method", @{
+                @"session_id": session,
+                @"block_id": block,
+                @"method": @"resize",
+                @"args": @{@"columns": @(cols), @"rows": @(rows)}
+            });
+        if (!why.empty())
+            rexui_log_file(
+                [NSString stringWithFormat:@"term: %@ not resized to %dx%d: %s", block, cols, rows, why.c_str()]);
+    });
+}
+
+static void live_size(RXLiveDrag* d, int cols, int rows) {
+    if (!d.session || cols <= 0 || rows <= 0 || (cols == d.wantCols && rows == d.wantRows))
+        return;
+    d.wantCols = cols, d.wantRows = rows;
+    if (d.sendQueued)
+        return;
+    d.sendQueued = true;
+    const double wait = MAX(0.0, d.sentAt + 0.08 - CACurrentMediaTime());
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(wait * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        live_size_send(d);
+    });
+}
+
+static void live_give_back(NSDictionary<NSString*, NSString*>* was) {
+    NSMutableDictionary<NSString*, NSMutableArray*>* by = [NSMutableDictionary dictionary];
+    for (NSString* block in was) {
+        if (g_owned[block])
+            continue;
+        NSString* session = was[block];
+        if (!by[session])
+            by[session] = [NSMutableArray array];
+        [by[session] addObject:block];
+    }
+    if (!by.count)
+        return;
+    rexui_log_file(
+        [NSString stringWithFormat:@"term: %lu terminals resized as the drag went (%d sizes told), given back to Rex",
+                                   (unsigned long)was.count, g_live_resizes]);
+    g_live_resizes = 0;
+    dispatch_async(owner_queue(), ^{
+        for (NSString* session in by) {
+            if (!api_call("session.disown_block", @{@"session_id": session, @"block_ids": by[session]}))
+                rexui_log_file([NSString stringWithFormat:@"term: %@ not given back after the drag", by[session]]);
+            live_detach(session);
+        }
+    });
+}
+
 static NSView* terminal_view_in(NSView* v, int depth) {
-    static Class c = NSClassFromString(RXNS(RXN_165)) ?: NSClassFromString(RXNS(RXN_164));
+    static Class c = NSClassFromString(RXNS(RXN_171)) ?: NSClassFromString(RXNS(RXN_170));
     if (!c || depth > 24)
         return nil;
     if ([v isKindOfClass:c])
@@ -2093,8 +2494,16 @@ static NSView* terminal_view_in(NSView* v, int depth) {
 
 static void live_reflow(RXLiveDrag* d);
 
+static void live_show_set(RXLiveDrag* d, std::shared_ptr<rx::gpu::CellSet> set, CGFloat scale, uint64_t gen);
 static void live_show(RXLiveDrag* d, std::shared_ptr<rx::gpu::CellSet> set, CGFloat scale, uint64_t gen) {
     d.busy = false;
+    live_show_set(d, set, scale, gen);
+    if (d.again && gen == g_live_gen && g_live[d.block] == d) {
+        d.again = false;
+        live_reflow(d);
+    }
+}
+static void live_show_set(RXLiveDrag* d, std::shared_ptr<rx::gpu::CellSet> set, CGFloat scale, uint64_t gen) {
     NSView* pane = d.pane;
     if (!pane || !set || gen != g_live_gen || g_live[d.block] != d)
         return;
@@ -2118,8 +2527,8 @@ static void live_show(RXLiveDrag* d, std::shared_ptr<rx::gpu::CellSet> set, CGFl
                 }
             }
             const CGFloat w = set->width / scale, h = set->height / scale;
-            const CGFloat y = pane.isFlipped ? kPadY : pane.bounds.size.height - kPadY - h;
-            d.overlay.frame = CGRectMake(kPadX, y, w, h);
+            const CGFloat y = pane.isFlipped ? pad_y() : pane.bounds.size.height - pad_y() - h;
+            d.overlay.frame = CGRectMake(pad_x(), y, w, h);
             d.overlay.contentsScale = scale;
             d.overlay.contents = (__bridge id)s.surface;
             [CATransaction commit];
@@ -2128,10 +2537,6 @@ static void live_show(RXLiveDrag* d, std::shared_ptr<rx::gpu::CellSet> set, CGFl
         } else {
             rx::gpu::cells_surface_done(s);
         }
-    }
-    if (d.again) {
-        d.again = false;
-        live_reflow(d);
     }
 }
 
@@ -2149,6 +2554,11 @@ static void live_reflow(RXLiveDrag* d) {
     const bool fill = !g_config.transparency;
     const uint64_t gen = g_live_gen;
     std::string key = d.block.UTF8String;
+    __block int got_cols = 0, got_rows = 0;
+    __block bool again_soon = false;
+    const int told_cols = d.sentCols, told_rows = d.sentRows;
+    const double told_at = d.sentAt;
+    NSString *session = d.session, *block = d.block;
     dispatch_async(term_queue(), ^{
         std::shared_ptr<rx::gpu::CellSet> set;
         auto it = g_streams.find(key);
@@ -2158,17 +2568,54 @@ static void live_reflow(RXLiveDrag* d) {
             int cw = s->grid.cell_w, ch = s->grid.cell_h;
             if (cw <= 0 || ch <= 0)
                 natural_cell(F, &cw, &ch);
-            const int cols = MAX(1, int(floor((size.width - 2 * kPadX) * scale / cw))),
-                      rows = MAX(1, int(floor((size.height - 2 * kPadY) * scale / ch)));
-            const Terminal& t = *s->grid.term;
-            if (auto r = t.reflowed(cols, rows)) {
-                static auto& cells = *new std::vector<rx::gpu::Cell>;
-                term_cells(*r, F, cw, ch, s->focused, shape_of(t), 0, Sel{}, cells, fill);
+            const int cols = MAX(1, int(floor((size.width - 2 * pad_x()) * scale / cw))),
+                      rows = MAX(1, int(floor((size.height - 2 * pad_y()) * scale / ch)));
+            got_cols = cols, got_rows = rows;
+            static auto& cells = *new std::vector<rx::gpu::Cell>;
+            if (told_cols > 0) {
+                const Terminal& t = *s->grid.term;
+                const double now = now_s();
+                const bool late = now - told_at > 0.5;
+                const bool at_size = t.cols() == told_cols && t.rows() == told_rows;
+                const bool answered = s->wrote_at > s->resized_at || now - s->resized_at > 0.25;
+                const bool settled = late || (at_size && answered && now - s->wrote_at >= 0.04 && !s->synced);
+                const bool fresh = s->wrote_at > s->live_shown_at || s->resized_at > s->live_shown_at;
+                if (settled && fresh) {
+                    Grid g = snapshot_now(session, block, 0);
+                    if (g.term) {
+                        if (!g.cell_w)
+                            g.cell_w = s->grid.cell_w;
+                        if (!g.cell_h)
+                            g.cell_h = s->grid.cell_h;
+                        if (g.term->cursor_shape() == Terminal::CursorShape::unset)
+                            g.term->set_cursor_shape(t.cursor_shape());
+                        s->grid = g;
+                        attach_terminal(s);
+                        s->wrote = s->resized = false;
+                        s->healed_at = now;
+                        schedule_draw(s);
+                    }
+                    s->live_shown_at = now;
+                    const Terminal& u = *s->grid.term;
+                    term_cells(u, F, cw, ch, s->focused, shape_of(u), 0, Sel{}, cells, fill);
+                    set = cell_set(cells, u.cols() * cw, u.rows() * ch);
+                } else if (!settled) {
+                    again_soon = true;
+                }
+            } else if (auto r = s->grid.term->reflowed(cols, rows)) {
+                term_cells(*r, F, cw, ch, s->focused, shape_of(*s->grid.term), 0, Sel{}, cells, fill);
                 set = cell_set(cells, cols * cw, rows * ch);
             }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             live_show(d, set, scale, gen);
+            if (got_cols && gen == g_live_gen)
+                live_size(d, got_cols, got_rows);
+            if (again_soon && gen == g_live_gen && g_live[d.block] == d)
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 100), dispatch_get_main_queue(), ^{
+                    if (gen == g_live_gen && g_live[d.block] == d)
+                        live_reflow(d);
+                });
         });
     });
 }
@@ -2185,6 +2632,7 @@ void term_live_begin(NSString* session, NSMapTable<NSString*, NSView*>* panes) {
             continue;
         RXLiveDrag* d = [RXLiveDrag new];
         d.block = block;
+        d.session = session;
         d.pane = v;
         g_live[block] = d;
         const CGFloat scale = term_scale();
@@ -2215,7 +2663,11 @@ void term_live_end(double delay) {
     NSArray<RXLiveDrag*>* was = g_live.allValues;
     g_live = nil;
     g_live_gen++;
+    NSDictionary<NSString*, NSString*>* owned = g_owned;
+    g_owned = nil;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (owned.count)
+            live_give_back(owned);
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         for (RXLiveDrag* d in was) {
@@ -2626,6 +3078,141 @@ void term_tabs_config_changed(void) {
             drop_tab(t);
 }
 
+extern "C" void rexui_term_scrolls(const void* content) {
+    void* raw = content ? rex_panes(content) : nullptr;
+    NSDictionary<NSString*, NSView*>* panes = raw ? (__bridge_transfer NSDictionary*)raw : nil;
+    NSMutableDictionary<NSString*, NSNumber*>* away = [NSMutableDictionary dictionary];
+    for (NSString* block in panes) {
+        NSView* t = terminal_view_in(panes[block], 0);
+        NSScrollView* sv = nil;
+        for (NSView* sub in t.subviews)
+            if ([sub isKindOfClass:NSScrollView.class])
+                sv = (NSScrollView*)sub;
+        if (!sv)
+            continue;
+        NSClipView* cv = sv.contentView;
+        const CGFloat doc = sv.documentView.frame.size.height, vis = cv.bounds.size.height, y = cv.bounds.origin.y;
+        away[block] = @(MAX(0.0, cv.isFlipped ? doc - vis - y : y));
+    }
+    if (!away.count)
+        return;
+    const CGFloat scale = term_scale();
+    dispatch_async(term_queue(), ^{
+        for (NSString* block in away) {
+            auto it = g_streams.find(block.UTF8String);
+            if (it == g_streams.end() || !it->second->grid.term || it->second->input)
+                continue;
+            Stream* st = it->second;
+            const int ch = st->grid.cell_h;
+            if (ch <= 0)
+                continue;
+            const int rows = MIN(int(lround(away[block].doubleValue * scale / ch)), st->grid.term->scrollback());
+            if (rows == st->back && st->pinned == (rows > 0))
+                continue;
+            st->back = rows;
+            st->pinned = rows > 0;
+            schedule_draw(st);
+            rexui_log_file(
+                [NSString stringWithFormat:@"term: %@ drawn %d rows back, as Rex's view of it", block, rows]);
+        }
+    });
+}
+
+static bool rex_border_layer(CALayer* l) {
+    if (![l isKindOfClass:CAShapeLayer.class] || l.hidden || l.opacity <= 0 || l.mask)
+        return false;
+    CAShapeLayer* s = (CAShapeLayer*)l;
+    if (!s.path || !s.strokeColor || CGColorGetAlpha(s.strokeColor) <= 0 || s.lineWidth <= 0)
+        return false;
+    if (s.fillColor && CGColorGetAlpha(s.fillColor) > 0)
+        return false;
+    CGSize b = s.bounds.size, sp = s.superlayer.bounds.size;
+    return b.width > 40 && fabs(b.width - sp.width) < 2 && fabs(b.height - sp.height) < 2;
+}
+static CAShapeLayer* find_rex_border(CALayer* l, int depth) {
+    if (depth > 10)
+        return nil;
+    if (rex_border_layer(l))
+        return (CAShapeLayer*)l;
+    for (CALayer* s in l.sublayers)
+        if (CAShapeLayer* f = find_rex_border(s, depth + 1))
+            return f;
+    return nil;
+}
+static CGFloat border_radius(CGPathRef path, CGFloat inset) {
+    CGRect bb = CGPathGetBoundingBox(path);
+    __block CGFloat reach = -1;
+    __block bool curved = false;
+    CGPathApplyWithBlock(path, ^(const CGPathElement* e) {
+        if (e->type == kCGPathElementAddCurveToPoint || e->type == kCGPathElementAddQuadCurveToPoint)
+            curved = true;
+        if (e->type != kCGPathElementAddLineToPoint || reach >= 0)
+            return;
+        const CGPoint q = e->points[0];
+        const CGFloat dx = MIN(fabs(q.x - CGRectGetMinX(bb)), fabs(q.x - CGRectGetMaxX(bb)));
+        const CGFloat dy = MIN(fabs(q.y - CGRectGetMinY(bb)), fabs(q.y - CGRectGetMaxY(bb)));
+        reach = MAX(dx, dy);
+    });
+    if (!curved || reach < 0)
+        return 0;
+    return MIN(reach / 1.52866 + inset, 60.0);
+}
+static void find_pane_hosts(NSView* v, int depth, NSMutableArray<NSView*>* out) {
+    static NSString* host = RXNS(RXN_163);
+    if (depth > 30 || v.isHidden || out.count >= 8)
+        return;
+    if ([NSStringFromClass(v.class) containsString:host])
+        return [out addObject:v];
+    for (NSView* s in v.subviews)
+        find_pane_hosts(s, depth + 1, out);
+}
+
+extern "C" void rexui_term_borders(const void* content) {
+    RexBorder k;
+    NSView* c = (__bridge NSView*)content;
+    if (c && !pane_styles_loaded() && !g_config.pane_clear) {
+        NSMutableArray<NSView*>* hosts = [NSMutableArray array];
+        find_pane_hosts(c, 0, hosts);
+        for (NSView* h in hosts) {
+            CAShapeLayer* l = h.layer ? find_rex_border(h.layer, 0) : nil;
+            if (!l)
+                continue;
+            static CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGColorRef sc =
+                CGColorCreateCopyByMatchingToColorSpace(srgb, kCGRenderingIntentDefault, l.strokeColor, nullptr);
+            if (!sc)
+                continue;
+            if (CGColorGetNumberOfComponents(sc) >= 4) {
+                const CGFloat* x = CGColorGetComponents(sc);
+                k.width = l.lineWidth;
+                k.r = x[0], k.g = x[1], k.b = x[2], k.a = x[3] * l.opacity;
+                k.radius = border_radius(l.path, l.lineWidth / 2);
+            }
+            CGColorRelease(sc);
+            break;
+        }
+        if (hosts.count == 0)
+            return;
+    }
+    if (k == g_rex_border)
+        return;
+    g_rex_border = k;
+    rexui_log_file(
+        k.width > 0
+            ? [NSString stringWithFormat:@"term: Rex's pane border %.2f pt, %.0f%% of %.2f %.2f %.2f, corner %.1f",
+                                         k.width, k.a * 100, k.r, k.g, k.b, k.radius]
+            : @"term: no pane border of Rex's");
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    for (RXTermTab* t in g_tabs.allValues) {
+        if (t.input)
+            continue;
+        for (RXTermPane* p in t.panes.allValues)
+            style_border(p);
+    }
+    [CATransaction commit];
+}
+
 extern "C" bool rexui_term_fit(double w, double h, double top, double left, double bottom, double right, double gap) {
     CGSize area = CGSizeMake(w, h);
     NSEdgeInsets in = NSEdgeInsetsMake(top, left, bottom, right);
@@ -2768,6 +3355,26 @@ NSArray<NSDictionary*>* term_preview_panes(void) {
         }
     }
     return out;
+}
+
+extern "C" bool rexui_term_glyph(uint32_t cp, int style, int cells, int cw, int ch, double scale, int out[4],
+                                 char* font, size_t n) {
+    __block bool ok = false;
+    dispatch_sync(term_queue(), ^{
+        Fonts* F = fonts_for(ch, scale);
+        const FoundGlyph& g = glyph_of(F, cp, style & 3, false);
+        if (!g.font)
+            return;
+        const rx::term::CellFit m = cell_of(F, cw, ch);
+        const rx::term::GlyphBox b = rx::term::fit_glyph(rx::term::fit_of(cp, g.emoji), g.box, m, cells);
+        const int left = int(floor(b.x)), low = int(floor(b.y));
+        out[0] = int(ceil(b.x + b.w - left)), out[1] = int(ceil(b.y + b.h - low)), out[2] = left,
+        out[3] = low + out[1] - m.baseline;
+        CFStringRef name = CTFontCopyPostScriptName(g.font);
+        ok = CFStringGetCString(name, font, CFIndex(n), kCFStringEncodingUTF8);
+        CFRelease(name);
+    });
+    return ok;
 }
 
 extern "C" int rexui_term_png(const char* session, const char* block, const char* path) {
@@ -3160,6 +3767,23 @@ static void cell_at(RXTermPane* p, CGPoint q, int* x, int* y);
 static __weak RXTermInput* g_hover_input;
 static NSEventModifierFlags g_given_mods;
 
+static NSString* typed_by_key(NSEvent* ev) {
+    if (ev.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption))
+        return nil;
+    NSString* s = ev.characters;
+    const unichar c = s.length ? [s characterAtIndex:0] : 0;
+    if (c < 0x20 || c == 0x7F || (c >= 0xF700 && c <= 0xF8FF))
+        return nil;
+    if (ev.isARepeat)
+        return s;
+    TISInputSourceRef source = TISCopyCurrentKeyboardInputSource();
+    const void* type = source ? TISGetInputSourceProperty(source, kTISPropertyInputSourceType) : nullptr;
+    const bool layout = type && CFEqual(type, kTISTypeKeyboardLayout);
+    if (source)
+        CFRelease(source);
+    return layout ? s : nil;
+}
+
 @implementation RXTermInput {
     RXTermTab* _tab;
     RXNode* __weak _owner;
@@ -3369,11 +3993,14 @@ static void open_link(NSString* uri) {
 - (void)handleKey:(NSEvent*)ev {
     id root = [self.host respondsToSelector:@selector(rootView)] ? [self.host rootView] : nil;
     [self clearView];
-    _in_key = true;
-    _typed = @"";
     bool composing = _marked.length > 0;
-    [root interpretKeyEvents:@[ev]];
-    _in_key = false;
+    NSString* plain = composing ? nil : typed_by_key(ev);
+    _typed = plain ?: @"";
+    if (!plain) {
+        _in_key = true;
+        [root interpretKeyEvents:@[ev]];
+        _in_key = false;
+    }
     if (_marked.length || (composing && !_typed.length))
         return;
     [self sendKey:ev text:_typed action:ev.isARepeat ? @"repeat" : @"press"];
@@ -3494,8 +4121,8 @@ static void open_link(NSString* uri) {
 static void cell_at(RXTermPane* p, CGPoint q, int* x, int* y) {
     TermPicture s = p.shown;
     CGFloat k = p.scale ?: 1, w = (s.cell_w ?: 16) / k, h = (s.cell_h ?: 32) / k;
-    *x = MAX(0, MIN(int((q.x - p.frame.origin.x - kPadX) / w), MAX(0, s.cols - 1)));
-    *y = MAX(0, MIN(int((q.y - p.frame.origin.y - kPadY) / h), MAX(0, s.rows - 1)));
+    *x = MAX(0, MIN(int((q.x - p.frame.origin.x - pad_x()) / w), MAX(0, s.cols - 1)));
+    *y = MAX(0, MIN(int((q.y - p.frame.origin.y - pad_y()) / h), MAX(0, s.rows - 1)));
 }
 
 - (void)mouse:(NSString*)action at:(CGPoint)q button:(NSString*)button event:(NSEvent*)e pane:(RXTermPane*)p {
@@ -3510,8 +4137,8 @@ static void cell_at(RXTermPane* p, CGPoint q, int* x, int* y) {
             @"y": @(y),
             @"action": action,
             @"pixel": @{
-                @"x": @(int((q.x - p.frame.origin.x - kPadX) * k)),
-                @"y": @(int((q.y - p.frame.origin.y - kPadY) * k))
+                @"x": @(int((q.x - p.frame.origin.x - pad_x()) * k)),
+                @"y": @(int((q.y - p.frame.origin.y - pad_y()) * k))
             }
         }
           block:p.block];
@@ -3666,8 +4293,8 @@ static NSString* button_of(NSEvent* e) {
     TermPicture s = p.shown;
     CGFloat k = p.scale ?: 1;
     NSUserDefaults* d = NSUserDefaults.standardUserDefaults;
-    NSString* name = [d stringForKey:RXNS(RXN_174)] ?: @"Menlo";
-    double pt = [d doubleForKey:RXNS(RXN_175)] ?: 12;
+    NSString* name = [d stringForKey:RXNS(RXN_180)] ?: @"Menlo";
+    double pt = [d doubleForKey:RXNS(RXN_181)] ?: 12;
     CTFontRef font = CTFontCreateWithName((__bridge CFStringRef)name, pt * k, nullptr);
     NSDictionary* a =
         @{(id)kCTFontAttributeName: (__bridge id)font, (id)kCTForegroundColorFromContextAttributeName: @YES};
@@ -3700,7 +4327,7 @@ static NSString* button_of(NSEvent* e) {
         p.markedText.contents = (__bridge id)img;
         p.markedText.contentsScale = k;
         p.markedText.frame =
-            CGRectMake(kPadX + s.cursor_x * s.cell_w / k, kPadY + s.cursor_y * s.cell_h / k, W / k, H / k);
+            CGRectMake(pad_x() + s.cursor_x * s.cell_w / k, pad_y() + s.cursor_y * s.cell_h / k, W / k, H / k);
         [CATransaction commit];
         CGImageRelease(img);
     }
@@ -3715,8 +4342,8 @@ static NSString* button_of(NSEvent* e) {
         return NSZeroRect;
     TermPicture s = p.shown;
     CGFloat k = p.scale ?: 1;
-    CGRect cell =
-        CGRectMake(kPadX + s.cursor_x * s.cell_w / k, kPadY + s.cursor_y * s.cell_h / k, s.cell_w / k, s.cell_h / k);
+    CGRect cell = CGRectMake(pad_x() + s.cursor_x * s.cell_w / k, pad_y() + s.cursor_y * s.cell_h / k, s.cell_w / k,
+                             s.cell_h / k);
     CGRect in = [p convertRect:cell toLayer:[(RXLayerHost*)host layer]];
     return [(RXLayerHost*)host convertRect:NSRectFromCGRect(in) toView:nil];
 }
@@ -3771,8 +4398,8 @@ bool term_cell_point(RXNode* n, int col, int row, CGPoint* out) {
         return false;
     TermPicture s = p.shown;
     CGFloat k = p.scale ?: 1;
-    *out = CGPointMake(p.frame.origin.x + kPadX + (col + 0.5) * s.cell_w / k,
-                       p.frame.origin.y + kPadY + (row + 0.5) * s.cell_h / k);
+    *out = CGPointMake(p.frame.origin.x + pad_x() + (col + 0.5) * s.cell_w / k,
+                       p.frame.origin.y + pad_y() + (row + 0.5) * s.cell_h / k);
     return true;
 }
 
@@ -3790,7 +4417,7 @@ static void ask_sizes(RXTermTab* t) {
         if (size.width < 1 || size.height < 1)
             continue;
         NSString* block = p.block;
-        double wide = (size.width - 2 * kPadX) * scale, high = (size.height - 2 * kPadY) * scale;
+        double wide = (size.width - 2 * pad_x()) * scale, high = (size.height - 2 * pad_y()) * scale;
         dispatch_async(term_queue(), ^{
             int cw = 0, ch = 0;
             auto it = g_streams.find(block.UTF8String);

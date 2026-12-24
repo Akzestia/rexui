@@ -9,5 +9,6 @@
 @end
 
 void stub_set_bindings(NSArray<NSDictionary*>* bindings);
+NSString* stub_last_run(void);
 
 void stub_calls(void (*each)(const char* name, unsigned long count, void* ctx), void* ctx);

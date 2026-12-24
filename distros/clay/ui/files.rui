@@ -7,7 +7,7 @@ Dock {
     property bool light: scheme === "ivory" || (scheme === "auto" && !theme.dark)
     property var surface: light ? "#faf9f5" : "#1f1e1d"
 
-    Shortcut { key: "cmd+alt+e"; keyTitle: qsTr("Files in a pane"); onActivated: rex.openPane("files", { cwd: true }) }
+    Shortcut { key: "cmd+ctrl+e"; keyTitle: qsTr("Files in a pane"); onActivated: rex.openPane("files", { cwd: true }) }
 
     onFilesChanged: browser.filesChanged(path)
     onReveal: browser.reveal(paths)

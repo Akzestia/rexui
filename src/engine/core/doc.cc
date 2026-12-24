@@ -2053,7 +2053,7 @@ bool Impl::wire(Elem* o, const rui::Element* node, Scope* sc, Pending& p, Elem* 
 }
 
 namespace {
-constexpr std::string_view k_panes_model = "(panes.list || []).concat(panes.previews || [])";
+constexpr std::string_view k_panes_model = "(panes.list || []).concat(panes.previews || [], panes.quick || [])";
 }
 
 bool Impl::bind_all(Pending& p) noexcept {
@@ -3148,9 +3148,9 @@ constexpr GlobalDef k_globals[] = {
     {"theme", R"({"background":"#000000","foreground":"#ffffff","dark":true})"},
     {"i18n", R"({"language":"en","locale":"en-GB","strings":{}})"},
     {"conf", R"({"values":{}})"},
-    {"keys", R"({"list":[],"pending":{"modes":[],"keys":[]},"hints":false})"},
+    {"keys", R"({"list":[],"layouts":[],"pending":{"modes":[],"keys":[]},"hints":false})"},
     {"panes",
-     R"({"list":[],"focused":"","zoomed":"","busy":false,"arriving":"","fps":{},"previews":[],"area":{"width":0,"height":0}})"},
+     R"({"list":[],"focused":"","zoomed":"","busy":false,"arriving":"","fps":{},"previews":[],"quick":[],"area":{"width":0,"height":0}})"},
     {"pane", R"({"id":"","args":[],"width":0,"height":0})"},
     {"context", R"({"hasSelection":false,"block":{},"hoveredLink":""})"},
     {"notices", R"({"list":[],"badge":"","taking":false})"},

@@ -7,9 +7,12 @@ enum RexApp {
 
     static var delegate: AnyObject? {
         if let d = cached { return d }
-        guard let sd = NSApp.delegate, let d = unwrap(field(sd, "appDelegate")), type(of: d) is AnyClass else {
-            return nil
+        guard let sd = NSApp.delegate else { return nil }
+        if field(sd, rxs(RXN_142)) != nil {
+            cached = sd
+            return cached
         }
+        guard let d = unwrap(field(sd, "appDelegate")), type(of: d) is AnyClass else { return nil }
         cached = d as AnyObject
         return cached
     }
@@ -27,7 +30,7 @@ enum Notices {
     static func glassCenter() -> AnyObject? {
         if let c = center { return c }
         guard !missing else { return nil }
-        guard let relay = RexApp.object(rxs(RXN_139)), let off = classFieldOffset(relay, rxs(RXN_026)) else {
+        guard let relay = RexApp.object(rxs(RXN_142)), let off = classFieldOffset(relay, rxs(RXN_026)) else {
             missing = true
             rexLog("notices: Rex's notice center not found (its field in the event relay); glass notices not seen")
             return nil
@@ -48,12 +51,12 @@ enum Notices {
 
     static func centerPresentation(_ c: AnyObject) -> Any? {
         if let p = field(c, rxs(RXN_031)) { return p }
-        guard let lc = field(c, rxs(RXN_202)) else { return nil }
-        for state in [rxs(RXN_203), rxs(RXN_204), rxs(RXN_205)] {
+        guard let lc = field(c, rxs(RXN_211)) else { return nil }
+        for state in [rxs(RXN_212), rxs(RXN_213), rxs(RXN_214)] {
             guard let payload = field(lc, state) else { continue }
             let posted: Any? =
-                field(payload, rxs(RXN_206)) != nil ? payload : Mirror(reflecting: payload).children.first?.value
-            return posted.flatMap { field($0, rxs(RXN_206)) }
+                field(payload, rxs(RXN_215)) != nil ? payload : Mirror(reflecting: payload).children.first?.value
+            return posted.flatMap { field($0, rxs(RXN_215)) }
         }
         return nil
     }
@@ -130,9 +133,9 @@ enum Notices {
             case rxs(RXN_004): id = String(describing: ch.value)
             case rxs(RXN_015): out["title"] = text(ch.value) ?? ""
             case rxs(RXN_032): out["body"] = text(ch.value) ?? ""
-            case rxs(RXN_140): if let s = text(ch.value) { out["scrolling"] = s }
+            case rxs(RXN_143): if let s = text(ch.value) { out["scrolling"] = s }
             case rxs(RXN_033): if let f = unwrap(ch.value) as? Double { out["progress"] = f }
-            case rxs(RXN_207): out["transient"] = (ch.value as? Bool) ?? false
+            case rxs(RXN_216): out["transient"] = (ch.value as? Bool) ?? false
             case rxs(RXN_034): out["tone"] = String(describing: ch.value)
             case rxs(RXN_035): out["indicator"] = String(describing: ch.value)
             case rxs(RXN_036): out["dismissible"] = (ch.value as? Bool) ?? false
@@ -157,7 +160,7 @@ extension Notices {
         if remote == nil, looks < 5, now - lookedAt > (looks == 0 ? 5 : 60) {
             looks += 1
             lookedAt = now
-            for n in [rxs(RXN_148), rxs(RXN_149)]
+            for n in [rxs(RXN_151), rxs(RXN_152)]
             where NSClassFromString(n) != nil {
                 remote = heapObjects(n).first
                 if remote != nil { break }

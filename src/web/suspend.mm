@@ -4,6 +4,9 @@
 
 #include "rex/rex.h"
 
+#include <CoreVideo/CVPixelBuffer.h>
+#include <IOSurface/IOSurface.h>
+
 static void swap_webview(RXNode* n) {
     WKWebView* old = (WKWebView*)n.view;
     NSView* parent = old.superview;
@@ -54,6 +57,9 @@ static void suspend(RXNode* n) {
 }
 
 static void open_waiting(RXNode* n) {
+    web_prepare_due(n);
+    if (n.preparing > 0)
+        return;
     NSString* url = n.waiting;
     id state = n.saved_state;
     n.waiting = nil;
@@ -79,6 +85,10 @@ static void open_waiting(RXNode* n) {
     } else {
         web_load(n, url);
     }
+}
+
+void web_open_waiting(RXNode* n) {
+    open_waiting(n);
 }
 
 void web_visibility(void) {
@@ -170,6 +180,97 @@ static NSHashTable<RXNode*>* g_taking;
 static NSView* g_park;
 static uint32_t g_tick;
 
+@interface RXPagePictures : NSObject {
+   @public
+    IOSurfaceRef surface[2];
+    size_t width, height;
+    int shown;
+}
+@end
+@implementation RXPagePictures
+- (instancetype)init {
+    if ((self = [super init]))
+        shown = -1;
+    return self;
+}
+- (void)dealloc {
+    for (IOSurfaceRef& sf : surface)
+        if (sf)
+            CFRelease(sf);
+}
+@end
+static NSMapTable<RXNode*, RXPagePictures*>* g_surfaces;
+
+static dispatch_queue_t pictures_queue() {
+    static dispatch_queue_t q = dispatch_queue_create(
+        "rexui.webpictures",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+    return q;
+}
+
+static IOSurfaceRef draw_picture(RXPagePictures* p, CGImageRef image) {
+    const size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+    if (!w || !h)
+        return nullptr;
+    if (w != p->width || h != p->height) {
+        for (IOSurfaceRef& sf : p->surface)
+            if (sf)
+                CFRelease(sf), sf = nullptr;
+        p->width = w, p->height = h, p->shown = -1;
+    }
+    const int i = p->shown == 0 ? 1 : 0;
+    IOSurfaceRef& sf = p->surface[i];
+    if (sf && IOSurfaceIsInUse(sf))
+        return nullptr;
+    CGColorSpaceRef cs = CGImageGetColorSpace(image);
+    CGColorSpaceRef srgb = nullptr;
+    if (!cs || CGColorSpaceGetModel(cs) != kCGColorSpaceModelRGB)
+        cs = srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!sf) {
+        sf = IOSurfaceCreate((__bridge CFDictionaryRef) @{
+            (id)kIOSurfaceWidth: @(w),
+            (id)kIOSurfaceHeight: @(h),
+            (id)kIOSurfaceBytesPerElement: @4,
+            (id)kIOSurfacePixelFormat: @(kCVPixelFormatType_32BGRA)
+        });
+        if (!sf) {
+            if (srgb)
+                CGColorSpaceRelease(srgb);
+            return nullptr;
+        }
+        if (CFPropertyListRef pl = CGColorSpaceCopyPropertyList(cs)) {
+            IOSurfaceSetValue(sf, kIOSurfaceColorSpace, pl);
+            CFRelease(pl);
+        }
+    }
+    IOSurfaceLock(sf, 0, nullptr);
+    CGContextRef c = CGBitmapContextCreate(IOSurfaceGetBaseAddress(sf), w, h, 8, IOSurfaceGetBytesPerRow(sf), cs,
+                                           (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    if (c) {
+        CGContextSetBlendMode(c, kCGBlendModeCopy);
+        CGContextDrawImage(c, CGRectMake(0, 0, w, h), image);
+        CGContextRelease(c);
+    }
+    IOSurfaceUnlock(sf, 0, nullptr);
+    if (srgb)
+        CGColorSpaceRelease(srgb);
+    if (!c)
+        return nullptr;
+    p->shown = i;
+    return sf;
+}
+
+static void spare_pictures_off(RXNode* n) {
+    RXPagePictures* p = [g_surfaces objectForKey:n];
+    if (!p)
+        return;
+    dispatch_async(pictures_queue(), ^{
+        const int spare = p->shown == 0 ? 1 : 0;
+        if (p->shown >= 0 && p->surface[spare])
+            CFRelease(p->surface[spare]), p->surface[spare] = nullptr;
+    });
+}
+
 static bool lent(RXNode* n) {
     return n.clip && !n.clip.window;
 }
@@ -181,7 +282,7 @@ bool web_parked(RXNode* n) {
     return n && [g_parked objectForKey:n] != nil;
 }
 
-static void put_picture(RXNode* n, CGImageRef image) {
+static void put_picture(RXNode* n, IOSurfaceRef image) {
     WKWebView* w = (WKWebView*)n.view;
     NSView* clip = n.clip;
     if (!image || !w || !clip.layer || !lent(n))
@@ -209,6 +310,7 @@ static void put_picture(RXNode* n, CGImageRef image) {
 static void drop_picture(RXNode* n) {
     [[g_pictures objectForKey:n] removeFromSuperlayer];
     [g_pictures removeObjectForKey:n];
+    [g_surfaces removeObjectForKey:n];
 }
 
 static bool one_colour(CGImageRef img) {
@@ -247,18 +349,39 @@ static void take_picture(RXNode* n) {
                        RXNode* n2 = weak;
                        if (!n2)
                            return;
-                       [g_taking removeObject:n2];
                        if (!image) {
+                           [g_taking removeObject:n2];
                            rexui_log_file([NSString stringWithFormat:@"%@: no picture of its page: %@",
                                                                      n2.doc.path.lastPathComponent,
                                                                      error.localizedDescription]);
                            return;
                        }
                        CGImageRef cg = [image CGImageForProposedRect:nullptr context:nil hints:nil];
-                       if (![g_pictures objectForKey:n2] && one_colour(cg)
-                           && CACurrentMediaTime() - [[g_opened_at objectForKey:n2] doubleValue] < 5)
-                           return;
-                       put_picture(n2, cg);
+                       if (!cg)
+                           return (void)[g_taking removeObject:n2];
+                       const bool unsure = ![g_pictures objectForKey:n2]
+                           && CACurrentMediaTime() - [[g_opened_at objectForKey:n2] doubleValue] < 5;
+                       if (!g_surfaces)
+                           g_surfaces = [NSMapTable weakToStrongObjectsMapTable];
+                       RXPagePictures* p = [g_surfaces objectForKey:n2];
+                       if (!p)
+                           [g_surfaces setObject:(p = [RXPagePictures new]) forKey:n2];
+                       CGImageRetain(cg);
+                       dispatch_async(pictures_queue(), ^{
+                           IOSurfaceRef sf = unsure && one_colour(cg) ? nullptr : draw_picture(p, cg);
+                           if (sf)
+                               CFRetain(sf);
+                           CGImageRelease(cg);
+                           dispatch_async(dispatch_get_main_queue(), ^{
+                               RXNode* n3 = weak;
+                               if (n3)
+                                   [g_taking removeObject:n3];
+                               if (n3 && sf && [g_surfaces objectForKey:n3] == p)
+                                   put_picture(n3, sf);
+                               if (sf)
+                                   CFRelease(sf);
+                           });
+                       });
                    }];
 }
 
@@ -305,6 +428,7 @@ void web_unpark(RXNode* n) {
     if (!at)
         return;
     [g_parked removeObjectForKey:n];
+    spare_pictures_off(n);
     WKWebView* w = (WKWebView*)n.view;
     if (w && n.clip && w.superview != n.clip) {
         [w removeFromSuperview];

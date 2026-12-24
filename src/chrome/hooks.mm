@@ -31,7 +31,13 @@ CGColorRef unsaved(id v) {
     return v == NSNull.null ? NULL : (__bridge CGColorRef)v;
 }
 
+static bool copy_of(CALayer* l) {
+    return l.modelLayer != l;
+}
+
 void hook_set_background(CALayer* self, SEL sel, CGColorRef c) {
+    if (copy_of(self))
+        return orig_set_background(self, sel, c);
     if (transparent() && is_background(self)) {
         [g_saved_bg setObject:saved(c) forKey:self];
         if (has_color(c))
@@ -43,6 +49,8 @@ void hook_set_background(CALayer* self, SEL sel, CGColorRef c) {
 }
 
 void hook_set_fill(CAShapeLayer* self, SEL sel, CGColorRef c) {
+    if (copy_of(self))
+        return orig_set_fill(self, sel, c);
     if (transparent() && is_background(self)) {
         [g_saved_fill setObject:saved(c) forKey:self];
         if (has_color(c))
@@ -67,6 +75,8 @@ extern "C" void panes_layer_resized(CALayer* l);
 
 void hook_set_bounds(CALayer* self, SEL sel, CGRect r) {
     orig_set_bounds(self, sel, r);
+    if (copy_of(self))
+        return;
     mark_if_coloured(self);
     rexui_layer_resized(self);
     panes_layer_resized(self);
@@ -77,6 +87,8 @@ void hook_set_bounds(CALayer* self, SEL sel, CGRect r) {
 void (*orig_set_frame)(id, SEL, CGRect);
 void hook_set_frame(CALayer* self, SEL sel, CGRect r) {
     orig_set_frame(self, sel, r);
+    if (copy_of(self))
+        return;
     mark_if_coloured(self);
     rexui_layer_resized(self);
     panes_layer_resized(self);
@@ -87,6 +99,8 @@ void hook_set_frame(CALayer* self, SEL sel, CGRect r) {
 void (*orig_set_path)(id, SEL, CGPathRef);
 void hook_set_path(CAShapeLayer* self, SEL sel, CGPathRef p) {
     orig_set_path(self, sel, p);
+    if (copy_of(self))
+        return;
     mark_if_coloured(self);
     rex_border_changed(self);
 }
@@ -94,6 +108,8 @@ void hook_set_path(CAShapeLayer* self, SEL sel, CGPathRef p) {
 void (*orig_set_mask)(id, SEL, CALayer*);
 void hook_set_mask(CALayer* self, SEL sel, CALayer* mask) {
     orig_set_mask(self, sel, mask);
+    if (copy_of(self))
+        return;
     pane_mask_changed(self);
 }
 
@@ -155,7 +171,8 @@ bool wants_hidden(NSView* v) {
 
 void hook_backdrop_set_hidden(NSView* self, SEL sel, BOOL hidden) {
     objc_setAssociatedObject(self, &k_wants_hidden, @(hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    orig_backdrop_set_hidden(self, sel, transparent() ? YES : hidden);
+    bool ours = transparent() && !(is_quick_terminal(self.window) && !is_styled_window(self.window));
+    orig_backdrop_set_hidden(self, sel, ours ? YES : hidden);
 }
 
 void hook_tabbar_set_hidden(NSView* self, SEL sel, BOOL hidden) {
@@ -196,37 +213,37 @@ void hook_actions_did_move(NSView* self, SEL sel) {
 }
 
 Class actions_class(void) {
-    static Class cls = NSClassFromString(RXNS(RXN_199));
+    static Class cls = NSClassFromString(RXNS(RXN_241)) ?: NSClassFromString(RXNS(RXN_208));
     return cls;
 }
 
 Class backdrop_class(void) {
-    static Class cls = NSClassFromString(RXNS(RXN_194));
+    static Class cls = NSClassFromString(RXNS(RXN_203));
     return cls;
 }
 
 Class tabbar_class(void) {
-    static Class cls = NSClassFromString(RXNS(RXN_195));
+    static Class cls = NSClassFromString(RXNS(RXN_204));
     return cls;
 }
 
 Class tabitem_class(void) {
-    static Class cls = NSClassFromString(RXNS(RXN_198));
+    static Class cls = NSClassFromString(RXNS(RXN_207));
     return cls;
 }
 
 Class chrome_class(void) {
-    static Class cls = NSClassFromString(RXNS(RXN_196));
+    static Class cls = NSClassFromString(RXNS(RXN_205));
     return cls;
 }
 
 Class term_scroll_class(void) {
-    static Class cls = NSClassFromString(RXNS(RXN_188));
+    static Class cls = NSClassFromString(RXNS(RXN_197));
     return cls;
 }
 
 Class divider_class(void) {
-    static Class cls = NSClassFromString(RXNS(RXN_197));
+    static Class cls = NSClassFromString(RXNS(RXN_206));
     return cls;
 }
 

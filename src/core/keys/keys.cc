@@ -82,6 +82,8 @@ std::expected<Chord, Error> parse(std::u16string_view spec) {
             c.mods |= k_alt;
         else if (fits && eq(lp, "shift"))
             c.mods |= k_shift;
+        else if (fits && (eq(lp, "fn") || eq(lp, "function") || eq(lp, "globe")))
+            c.mods |= k_fn;
         else {
             have_key = true;
             if (lp.size() > k_max_chars) {
@@ -127,7 +129,7 @@ bool Table::add(std::u16string_view spec, Target t) {
         pending_code_.push_back({code_key(c->mods, c->code), t});
         return true;
     }
-    char_mods_ |= uint16_t(1u << (c->mods & 15));
+    char_mods_ |= 1u << (c->mods & k_mods);
     if (int32_t cp = single(c->key()); cp >= 0)
         pending_char_.push_back({char_key(c->mods, (uint32_t)cp), t});
     else
@@ -178,7 +180,7 @@ size_t Table::find(uint16_t code, uint8_t mods, std::u16string_view chars, Targe
                 put(it->second);
         }
         for (const Long& l : by_string_)
-            if ((l.chord.mods & 15) == (mods & 15) && l.chord.key() == chars)
+            if ((l.chord.mods & k_mods) == (mods & k_mods) && l.chord.key() == chars)
                 put(l.t);
     }
     return n;

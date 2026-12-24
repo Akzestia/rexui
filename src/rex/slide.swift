@@ -8,7 +8,7 @@ final class SlideLayer: CALayer {
 }
 
 enum Slide {
-    private static weak var content: NSView?
+    static weak var content: NSView?
     private static var overlay: SlideLayer?
     private static let maxTabs = 10
     private static var shownID: String?
@@ -63,7 +63,7 @@ enum Slide {
         var moving = false
         func walk(_ v: NSView, _ depth: Int) {
             if depth > 30 || v.isHidden { return }
-            if NSStringFromClass(type(of: v)).contains(rxs(RXN_157)) {
+            if NSStringFromClass(type(of: v)).contains(rxs(RXN_163)) {
                 let f = v.convert(v.bounds, to: c)
                 u = u.union(f)
                 frames.append(f)
@@ -73,6 +73,7 @@ enum Slide {
             for s in v.subviews { walk(s, depth + 1) }
         }
         walk(c, 0)
+        rexui_term_borders(Unmanaged.passUnretained(c).toOpaque())
         var gap = Double.infinity
         for a in frames {
             for b in frames where a != b {
@@ -133,7 +134,13 @@ enum Slide {
             measuredAt = CACurrentMediaTime()
             measure(c)
         }
-        guard Rex.shared != nil, let cl = c.layer, let parent = cl.superlayer else { return tearDown() }
+        guard Rex.shared != nil else { return tearDown() }
+        guard let cl = c.layer, let parent = cl.superlayer else {
+            rexLog(
+                "slide: the pane content is out of a layer tree (\(c.window.map { NSStringFromClass(type(of: $0)) } ?? "no window")): the overlay kept"
+            )
+            return
+        }
         let o =
             overlay
             ?? {
@@ -166,9 +173,7 @@ enum Slide {
     }
 
     static func rendered() {
-        guard let rex = Rex.shared, let src = rex_body_capture() else { return }
-        let captured = swiftValue(at: src, meta: rex.stack)
-        guard let now = Tabs.shown(captured) else { return }
+        guard let captured = Shown.captured(), let now = Tabs.shown(captured) else { return }
         let session = Tabs.session(captured).map(Tabs.sessionKey)
         let old = shownID
         let oldSession = shownSession
@@ -196,8 +201,7 @@ enum Slide {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             if gen != queued { return }
             if sliding { return }
-            guard let o = overlay, let rex = Rex.shared, let src = rex_body_capture() else { return }
-            let captured = swiftValue(at: src, meta: rex.stack)
+            guard let o = overlay, let captured = Shown.captured() else { return }
             let ids =
                 Tabs.windows(captured).compactMap { Tabs.id($0) }.prefix(maxTabs)
                 + Tabs.otherSessionTabs(captured).prefix(maxTabs)
@@ -219,7 +223,12 @@ enum Slide {
     private static func switched(from old: String, to new: String, dir: CGFloat, vertical: Bool) {
         let s = settings
         guard s.on, let o = overlay, let c = content, let chrome = c.superview, let cl = c.layer else { return }
-        if sliding { finish?() }
+        if sliding {
+            finish?()
+        } else {
+            rexui_term_borders(Unmanaged.passUnretained(c).toOpaque())
+            rexui_term_scrolls(Unmanaged.passUnretained(c).toOpaque())
+        }
         let outl = termLayer(old)
         let inl = termLayer(new)
         let size = vertical ? c.bounds.height : c.bounds.width
@@ -250,7 +259,7 @@ enum Slide {
             cl.removeAnimation(forKey: "rexui.slide")
             cl.mask = nil
             if let inl { rexui_term_arrived(Unmanaged.passUnretained(inl).toOpaque()) }
-            rexui_panes_now()
+            rexui_panes_landed()
             panes_attach_now()
             cl.opacity = 1
             o.opacity = 0
@@ -323,8 +332,8 @@ enum Slide {
 }
 
 @_cdecl("rex_tab_id") public func rexTabID(_ index: Int) -> UnsafeMutableRawPointer? {
-    guard let rex = Rex.shared, let src = rex_body_capture() else { return nil }
-    let tabs = Tabs.windows(swiftValue(at: src, meta: rex.stack))
+    guard let captured = Shown.captured() else { return nil }
+    let tabs = Tabs.windows(captured)
     guard tabs.indices.contains(index), let id = Tabs.id(tabs[index]) else { return nil }
     return Unmanaged.passRetained(Slide.serverID(id) as NSString).toOpaque()
 }

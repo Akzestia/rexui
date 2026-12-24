@@ -442,7 +442,7 @@ static void fd_end(void) {
 }
 
 static Class fd_surface_cls(void) {
-    static Class c = NSClassFromString(RXNS(RXN_165)) ?: NSClassFromString(RXNS(RXN_164));
+    static Class c = NSClassFromString(RXNS(RXN_171)) ?: NSClassFromString(RXNS(RXN_170));
     return c;
 }
 static bool fd_over_pane(NSWindow* w, NSPoint win) {
@@ -846,7 +846,7 @@ static void set_hovered(RXNode* n, bool on) {
         : field        ? term_input_cursor(term) ?: NSCursor.IBeamCursor
         : hit == self  ? button_cursor(b) ?: button_cursor(area)
                        : nil;
-    if (c != _cursor || (_entering && (edge || hit == self))) {
+    if (c != _cursor || ((_entering || cursor_blank(NSCursor.currentCursor)) && (edge || hit == self))) {
         _cursor = c;
         use_cursor(c ?: NSCursor.arrowCursor);
     }
@@ -1190,6 +1190,10 @@ static void set_hovered(RXNode* n, bool on) {
         _slot_press = 0;
         return bar_up(self.slot.bar, p);
     }
+    if (RXNode* g = _grab; g && !is_list(g))
+        for (RXNode* up = g.parent; up; up = up.parent)
+            if (is_list(up))
+                [(RXScrollLayer*)up.layer holdOver];
     if (reorder_release()) {
         _grab = nil;
         return;

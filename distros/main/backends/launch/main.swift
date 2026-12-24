@@ -22,6 +22,7 @@ struct App {
     var command: [String]?
     var rui: String?
     var relative = false
+    var exe: String?
     var keys: [String] = []
     var json: [String: Any] {
         var o: [String: Any] = [
@@ -152,6 +153,7 @@ func scan() {
         if let i = c["icon"] as? String { a.icon = (i as NSString).expandingTildeInPath }
         a.symbol = c["symbol"] as? String ?? (a.icon == nil ? "terminal" : nil)
         a.relative = c["relative"] as? Bool ?? false
+        a.exe = c["exe"] as? String
         a.keys = every + (c["keys"] as? [String] ?? [])
         found.append(a)
     }
@@ -242,7 +244,7 @@ func stop(_ pid: pid_t) {
 
 func rexCLI() -> String? {
     let helper = "/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
-    return [home + "/Applications/Rex UI.app", "/Applications/Rex Beta.app", "/Applications/Rex.app"].map {
+    return [home + "/Applications/Rex UI.app", "/Applications/Rex.app", "/Applications/Rex Beta.app"].map {
         $0 + helper
     }
     .first { fm.isExecutableFile(atPath: $0) }
@@ -371,6 +373,7 @@ func launch(_ id: String, block given: String, session: String) {
     env["REX_BLOCK"] = block
     env["REX_SESSION"] = session
     env["REXUI_PANE_KEYS"] = app.keys.isEmpty ? nil : app.keys.joined(separator: ",")
+    env["REXUI_EMBED_EXE"] = app.exe
     env["PATH"] = [home + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", env["PATH"] ?? "/usr/bin:/bin"].joined(
         separator: ":")
     var fa: posix_spawn_file_actions_t?

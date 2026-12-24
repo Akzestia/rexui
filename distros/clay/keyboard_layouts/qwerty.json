@@ -1,0 +1,13 @@
+{
+    "name": "QWERTY",
+    "keys": {
+        "cmd+shift+h": "pane.focus.left",
+        "cmd+shift+j": "pane.focus.down",
+        "cmd+shift+k": "pane.focus.up",
+        "cmd+shift+l": "pane.focus.right"
+    },
+    "options": {
+        "clay_journal_key": "cmd+shift+r",
+        "clay_ask_key": "cmd+shift+a"
+    }
+}

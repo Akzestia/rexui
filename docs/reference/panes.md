@@ -126,7 +126,9 @@ widgets.
   "apps": [
     { "name": "Blender", "path": "/Applications/Blender.app", "keys": ["ctrl+s"] },
     { "name": "Doom", "subtitle": "Freedoom", "symbol": "flame.fill", "relative": true,
-      "command": ["dsda-doom", "-iwad", "~/Games/freedoom2.wad"] }
+      "command": ["dsda-doom", "-iwad", "~/Games/freedoom2.wad"] },
+    { "name": "Game", "symbol": "gamecontroller.fill", "exe": "Game.exe",
+      "command": ["--crossover", "Steam", "C:\\Program Files (x86)\\Steam\\steam.exe", "-applaunch", "<appid>"] }
   ],
   "widgets": [{ "path": "~/notes/board.rui", "name": "Board", "subtitle": "Notes", "symbol": "square.grid.2x2" }],
   "keys": ["ctrl+z", "ctrl+shift+z", "ctrl+r"]
@@ -134,7 +136,8 @@ widgets.
 ```
 
 An entry has a `path` (an .app) or a `command` (a program on `$PATH` and its arguments), and optionally `subtitle`,
-`icon` (a PNG) or `symbol` (an SF Symbol), and `relative` ([embed.md](embed.md)). `keys`: chords an app in a pane gets
+`icon` (a PNG) or `symbol` (an SF Symbol), `relative` and, for a Windows program (`--crossover`), `exe`: the programs
+whose windows may be the pane's, a game Steam starts rather than Steam's own (`$REXUI_EMBED_EXE`, [embed.md](embed.md)). `keys`: chords an app in a pane gets
 instead of Rex (the top-level ones for every app, an entry's for that one), given to it as `$REXUI_PANE_KEYS`. The
 distro's `panes/*.rui` files are listed as widgets by their Dock's `title` and `icon`; `"widgets"` adds files from
 anywhere.

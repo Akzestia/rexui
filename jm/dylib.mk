@@ -40,7 +40,7 @@ $(B)/obj/%.o: %.mm
 	@mkdir -p $(dir $@)
 	xcrun clang++ $(FLAGS) $(OPT) -MMD -MP -c $< -o $@
 
-CC_FLAGS ?= -std=c++23 -arch arm64 $(OPT) -Wall -Wextra -Wshadow -Wconversion -Werror -fno-exceptions -fno-rtti -ffp-contract=off -I src -I backends/include -I $(B)
+CC_FLAGS ?= -std=c++23 -arch arm64 -fno-c++-static-destructors $(OPT) -Wall -Wextra -Wshadow -Wconversion -Werror -fno-exceptions -fno-rtti -ffp-contract=off -I src -I backends/include -I $(B)
 $(B)/obj/%.o: %.cc
 	@mkdir -p $(dir $@)
 	xcrun clang++ $(CC_FLAGS) -MMD -MP -c $< -o $@

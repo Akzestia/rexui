@@ -206,7 +206,8 @@ bool load_config(void) {
     static NSDate* last_mtime;
     NSString* path = config_path();
     NSDate* mtime = [NSFileManager.defaultManager attributesOfItemAtPath:path error:nil].fileModificationDate;
-    if (loaded && [path isEqualToString:last_path] && (mtime == last_mtime || [mtime isEqual:last_mtime])) {
+    if (loaded && [path isEqualToString:last_path] && (mtime == last_mtime || [mtime isEqual:last_mtime])
+        && !keymap_changed()) {
         return false;
     }
     loaded = true;
@@ -222,6 +223,7 @@ bool load_config(void) {
         }
     }
     Config c;
+    values = keymap_read(&c, values);
     c.values = values;
     for (NSString* key in values) {
         NSString* value = values[key];
@@ -241,6 +243,46 @@ bool load_config(void) {
                 c.blur = int(lround(a));
             else if (parse_bool(value, &flag))
                 c.blur = flag ? 20 : 0;
+        } else if ([key isEqualToString:@"quick-terminal-style"]) {
+            if ([value.lowercaseString isEqualToString:@"rexui"])
+                c.quick_terminal_rexui = true;
+            else if ([value.lowercaseString isEqualToString:@"rex"])
+                c.quick_terminal_rexui = false;
+        } else if ([key isEqualToString:@"quick-terminal-slide"]) {
+            if (parse_bool(value, &flag))
+                c.quick_terminal_slide = flag;
+        } else if ([key isEqualToString:@"quick-terminal-position"]) {
+            if ([@[@"rex", @"top", @"bottom", @"left", @"right", @"center"] containsObject:value.lowercaseString])
+                c.quick_terminal_position = value.lowercaseString;
+        } else if ([key isEqualToString:@"quick-terminal-width"]) {
+            if (parse_pair(value, &a, &b, 100) && a == b && a >= 10)
+                c.quick_terminal_width = a;
+        } else if ([key isEqualToString:@"quick-terminal-height"]) {
+            if (parse_pair(value, &a, &b, 100) && a == b && a >= 10)
+                c.quick_terminal_height = a;
+        } else if ([key isEqualToString:@"quick-terminal-radius"]) {
+            NSArray<NSString*>* parts = [value componentsSeparatedByString:@","];
+            double r[4];
+            bool ok = parts.count == 1 || parts.count == 4;
+            for (NSUInteger i = 0; ok && i < parts.count; i++) {
+                NSScanner* scan = [NSScanner scannerWithString:parts[i]];
+                ok = [scan scanDouble:&r[i]] && scan.isAtEnd && r[i] >= 0 && r[i] <= 200;
+            }
+            if (ok)
+                for (int i = 0; i < 4; i++)
+                    c.quick_terminal_radius[i] = r[parts.count == 1 ? 0 : i];
+        } else if ([key isEqualToString:@"quick-terminal-margin"]) {
+            if (parse_pair(value, &a, &b, 400) && a == b && a >= 0)
+                c.quick_terminal_margin = a;
+        } else if ([key isEqualToString:@"quick-terminal-slide-duration"]) {
+            if (parse_pair(value, &a, &b, 2000) && a == b && a >= 0)
+                c.quick_terminal_slide_ms = a;
+        } else if ([key isEqualToString:@"quick-terminal-transparent-pane-borders"]) {
+            if (parse_bool(value, &flag))
+                c.quick_terminal_transparent_pane_borders = flag;
+        } else if ([key isEqualToString:@"window-border"]) {
+            if (parse_bool(value, &flag))
+                c.window_border = flag;
         } else if ([key isEqualToString:@"traffic-lights"]) {
             if (parse_bool(value, &flag))
                 c.traffic_lights = flag;
@@ -299,14 +341,20 @@ bool load_config(void) {
             if (parse_pair(value, &a, &b, 60) && a == b && a >= 1)
                 c.cursor_fps = a;
         } else if ([key isEqualToString:@"notifications"]) {
-            if ([@[@"rex", @"rexui"] containsObject:value.lowercaseString])
-                c.notifications = value.lowercaseString;
+            NSString* v = value.lowercaseString;
+            if ([@[@"off", @"none", @"false", @"0"] containsObject:v])
+                c.notifications = @"off";
+            else if ([@[@"rex", @"rexui"] containsObject:v])
+                c.notifications = v;
         } else if ([key isEqualToString:@"file-manager"]) {
             if ([@[@"finder", @"rexui"] containsObject:value.lowercaseString])
                 c.file_manager = value.lowercaseString;
         } else if ([key isEqualToString:@"rex-windows"]) {
             if ([@[@"rex", @"rexui"] containsObject:value.lowercaseString])
                 c.rex_windows = value.lowercaseString;
+        } else if ([key isEqualToString:@"rex-messages"]) {
+            if (parse_bool(value, &flag))
+                c.rex_messages = flag;
         } else if ([key isEqualToString:@"notifications-system"]) {
             if ([@[@"inactive", @"always", @"never"] containsObject:value.lowercaseString])
                 c.notifications_system = value.lowercaseString;
@@ -431,6 +479,12 @@ bool load_config(void) {
         } else if ([key isEqualToString:@"pane-glide-duration"]) {
             if (parse_pair(value, &a, &b, 5000) && a == b)
                 c.pane_glide_ms = a;
+        } else if ([key isEqualToString:@"pane-clear"]) {
+            if (parse_bool(value, &flag))
+                c.pane_clear = flag;
+        } else if ([key isEqualToString:@"pane-area-edge"]) {
+            if (parse_bool(value, &flag))
+                c.pane_area_edge = flag;
         } else if ([key isEqualToString:@"pane-glide-curve"]) {
             parse_curve(value, c.pane_glide_curve);
         } else if ([key isEqualToString:@"pane-drag"]) {
@@ -447,6 +501,9 @@ bool load_config(void) {
         } else if ([key isEqualToString:@"web-scrollbars"]) {
             if (parse_bool(value, &flag))
                 c.web_scrollbars = flag;
+        } else if ([key isEqualToString:@"web-transport"]) {
+            if (parse_bool(value, &flag))
+                c.web_transport = flag;
         } else if ([key isEqualToString:@"web-resize"]) {
             NSString* v =
                 [value stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\"' "]];

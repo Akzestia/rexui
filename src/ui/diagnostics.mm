@@ -86,7 +86,9 @@ static NSDictionary* binary(void) {
     app[@"started"] =
         @(floor(([NSDate.date timeIntervalSince1970] - NSProcessInfo.processInfo.systemUptime + 0) * 1000));
     app[@"adHoc"] = @YES;
-    NSString* stock = @"/Applications/Rex Beta.app";
+    NSString* stock = @"/Applications/Rex.app";
+    if (![NSFileManager.defaultManager fileExistsAtPath:stock])
+        stock = @"/Applications/Rex Beta.app";
     NSString* dylib = NSProcessInfo.processInfo.environment[@"DYLD_INSERT_LIBRARIES"] ?: @"";
     return @{
         @"app": app,

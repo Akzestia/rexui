@@ -6,7 +6,7 @@ self=$(readlink -f "${BASH_SOURCE[0]}")
 repo=$(cd "$(dirname "$self")/../.." && pwd)
 distros="$HOME/.config/rex/distros"
 default="$HOME/.config/rex/ui"
-version=1.0.1
+version=1.1.0
 homepage=https://github.com/Akzestia/rexui
 vanilla="$repo/distros/vanilla"
 
@@ -111,7 +111,6 @@ usage() {
 }
 
 apps="$repo/build/apps"
-rex_cli="/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
 die() { echo "rexui: $*" >&2; exit 2; }
 
 placement() {
@@ -134,6 +133,8 @@ placement() {
 show() {
     local label=$1; shift
     if [ -n "$split" ] || [ -n "$tab" ]; then
+        local rex_cli
+        rex_cli="$("$repo/src/cli/rexapp.sh" || true)/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
         [ -x "$rex_cli" ] || die "no Rex CLI at $rex_cli"
         local how=(split --split="${split:-right}")
         [ -n "$tab" ] && how=(run)
@@ -210,6 +211,7 @@ launch)
     [ ${#keys[@]} -gt 0 ] && export REXUI_PANE_KEYS="$(IFS=,; echo "${keys[*]}")"
     cmd=()
     [ "$(json_at "$f" "apps.$at.relative")" = true ] && cmd+=(--relative)
+    x=$(json_at "$f" "apps.$at.exe"); [ -n "$x" ] && export REXUI_EMBED_EXE="$x"
     p=$(json_at "$f" "apps.$at.path")
     if [ -n "$p" ]; then cmd+=("$(tilde "$p")")
     else n=$(json_at "$f" "apps.$at.command"); for ((i = 0; i < ${n:-0}; i++)); do cmd+=("$(tilde "$(json_at "$f" "apps.$at.command.$i")")"); done; fi

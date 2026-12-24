@@ -22,3 +22,4 @@ __Z8tabs_keyP7NSEvent
 __Z9chrome_ofP8NSWindow
 __Z9slot_hideP6RXSlot
 __Z9slot_showP6RXSlotP8NSString
+__Z8dock_keyP8NSStringb

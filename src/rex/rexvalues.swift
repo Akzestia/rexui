@@ -52,7 +52,7 @@ enum RexValues {
     static func isOurs(_ id: String) -> Bool { ours.contains(id) }
 
     static func glassNotice(title: String, body: String?, tone: String, symbol: String?, dismissible: Bool) -> String? {
-        guard let wm = Reads.windowModel(), let off = classFieldOffset(wm, rxs(RXN_094)),
+        guard let wm = Reads.windowModel(), let off = classFieldOffset(wm, rxs(RXN_097)),
             let template = Notices.templatePresentation()
         else { return nil }
         let tones = ["accent", "success", "standard", "warning", "error"]
@@ -67,8 +67,8 @@ enum RexValues {
             rxs(RXN_034): { $0.storeBytes(of: UInt8(tones.firstIndex(of: tone) ?? 2), as: UInt8.self) },
             rxs(RXN_036): { $0.storeBytes(of: dismissible, as: Bool.self) },
         ]
-        if Mirror(reflecting: template).children.contains(where: { $0.label == rxs(RXN_207) }) {
-            edits[rxs(RXN_207)] = { $0.storeBytes(of: false, as: Bool.self) }
+        if Mirror(reflecting: template).children.contains(where: { $0.label == rxs(RXN_216) }) {
+            edits[rxs(RXN_216)] = { $0.storeBytes(of: false, as: Bool.self) }
         }
         if let s = symbol, String(describing: field(template, rxs(RXN_035)) ?? "").hasPrefix("symbol(") {
             edits[rxs(RXN_035)] = string(s)
@@ -103,18 +103,18 @@ enum RexValues {
     }
 
     private static func receipts(for blocks: Set<String>) -> [(String, String, Date)] {
-        guard let pa = RexApp.object(rxs(RXN_001)), let src = field(pa, rxs(RXN_134)),
+        guard let pa = RexApp.object(rxs(RXN_001)), let src = field(pa, rxs(RXN_137)),
             let adapters = field(src, rxs(RXN_002)),
-            let sessions = field(adapters, rxs(RXN_135))
+            let sessions = field(adapters, rxs(RXN_138))
         else { return [] }
         var out: [(String, String, Date)] = []
         for entry in Mirror(reflecting: sessions).children {
-            guard let hs = field(entry.value, rxs(RXN_003)), let s = unwrap(field(hs, rxs(RXN_136))),
+            guard let hs = field(entry.value, rxs(RXN_003)), let s = unwrap(field(hs, rxs(RXN_139))),
                 let states = field(s, rxs(RXN_010))
             else { continue }
-            for kv in Mirror(reflecting: states).children {
-                let block = Activity.raw(field(kv.value, "key"))
-                guard blocks.contains(block), let st = field(kv.value, rxs(RXN_003)),
+            for kv in elements(states) {
+                let block = Activity.raw(field(kv, "key"))
+                guard blocks.contains(block), let st = field(kv, rxs(RXN_003)),
                     let meta = unwrap(field(st, rxs(RXN_011))),
                     let tm = field(meta, rxs(RXN_003))
                 else { continue }
@@ -127,8 +127,8 @@ enum RexValues {
                         }
                     }
                 }
-                if let f = unwrap(field(tm, rxs(RXN_095))), let id = field(f, rxs(RXN_096)) as? String,
-                    let d = field(f, rxs(RXN_097)) as? Date
+                if let f = unwrap(field(tm, rxs(RXN_098))), let id = field(f, rxs(RXN_099)) as? String,
+                    let d = field(f, rxs(RXN_100)) as? Date
                 {
                     out.append((block, id, d))
                 }
@@ -138,11 +138,11 @@ enum RexValues {
     }
 
     static func markSeen(_ blocks: [String]) -> Int {
-        guard let pa = RexApp.object(rxs(RXN_001)), let off = classFieldOffset(pa, rxs(RXN_098)),
-            let seen = field(pa, rxs(RXN_098))
+        guard let pa = RexApp.object(rxs(RXN_001)), let off = classFieldOffset(pa, rxs(RXN_101)),
+            let seen = field(pa, rxs(RXN_101))
         else { return 0 }
-        let ledger = field(pa, rxs(RXN_099)).map { $0 as AnyObject }
-        let ledgerSet = ledger.flatMap { field($0, rxs(RXN_100)) }
+        let ledger = field(pa, rxs(RXN_102)).map { $0 as AnyObject }
+        let ledgerSet = ledger.flatMap { field($0, rxs(RXN_103)) }
         guard
             let template = Mirror(reflecting: seen).children.first?.value
                 ?? ledgerSet.flatMap({ Mirror(reflecting: $0).children.first?.value })
@@ -156,9 +156,9 @@ enum RexValues {
         for (block, record, at) in receipts(for: Set(blocks)) {
             guard
                 let r = edited(
-                    template, [rxs(RXN_101): string(block), rxs(RXN_096): string(record), rxs(RXN_021): date(at)],
+                    template, [rxs(RXN_104): string(block), rxs(RXN_099): string(record), rxs(RXN_021): date(at)],
                     check: { v in
-                        Activity.raw(field(v, rxs(RXN_101))) == block && (field(v, rxs(RXN_096)) as? String) == record
+                        Activity.raw(field(v, rxs(RXN_104))) == block && (field(v, rxs(RXN_099)) as? String) == record
                             && (field(v, rxs(RXN_021)) as? Date) == at
                     })
             else { return added }
@@ -170,7 +170,7 @@ enum RexValues {
         }
         guard added > 0 else { return 0 }
         assign(set, at: UnsafeMutableRawPointer(Unmanaged.passUnretained(pa).toOpaque()) + off)
-        if let ledger, let l = lset, let loff = classFieldOffset(ledger, rxs(RXN_100)) {
+        if let ledger, let l = lset, let loff = classFieldOffset(ledger, rxs(RXN_103)) {
             assign(l, at: UnsafeMutableRawPointer(Unmanaged.passUnretained(ledger).toOpaque()) + loff)
         }
         return added
@@ -184,24 +184,24 @@ enum RexValues {
     }
 
     static func findState() -> [String: Any]? {
-        func open() -> AnyObject? { models.compactMap { $0.o }.first { unwrap(field($0, rxs(RXN_102))) != nil } }
+        func open() -> AnyObject? { models.compactMap { $0.o }.first { unwrap(field($0, rxs(RXN_105))) != nil } }
         var m = open()
         let now = CACurrentMediaTime()
         if m == nil, now - walkedAt > 1 {
             walkedAt = now
-            for n in [rxs(RXN_154), rxs(RXN_155)] where NSClassFromString(n) != nil {
+            for n in [rxs(RXN_159), rxs(RXN_160)] where NSClassFromString(n) != nil {
                 models = heapObjects(n).map { Weak($0) }
                 if !models.isEmpty { break }
             }
             m = open()
         }
         guard let model = m else { return nil }
-        let snap = unwrap(field(model, rxs(RXN_103)))
-        let count = snap.flatMap { field($0, rxs(RXN_104)) as? Int } ?? 0
-        let sel = snap.flatMap { unwrap(field($0, rxs(RXN_142))) as? Int }.map { $0 + 1 } ?? 0
+        let snap = unwrap(field(model, rxs(RXN_106)))
+        let count = snap.flatMap { field($0, rxs(RXN_107)) as? Int } ?? 0
+        let sel = snap.flatMap { unwrap(field($0, rxs(RXN_145))) as? Int }.map { $0 + 1 } ?? 0
         return [
-            "text": (field(model, rxs(RXN_105)) as? String) ?? "", "count": count, "selected": sel,
-            "failure": (unwrap(field(model, rxs(RXN_106))) as? String) ?? "",
+            "text": (field(model, rxs(RXN_108)) as? String) ?? "", "count": count, "selected": sel,
+            "failure": (unwrap(field(model, rxs(RXN_109))) as? String) ?? "",
         ]
     }
 }

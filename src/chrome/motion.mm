@@ -1,5 +1,7 @@
 // Copyright (c) 2026-present アクゼスティア
 // SPDX-License-Identifier: LicenseRef-rexui-1.0
+#include <vector>
+
 #include "chrome/chrome.h"
 
 static BOOL (*orig_reduce_motion)(id, SEL);
@@ -76,6 +78,17 @@ static double g_ms = -1, g_curve[4];
 static bool g_eased;
 static CFTimeInterval g_until;
 
+static CFTimeInterval g_dock_until;
+
+void chrome_dock_slides(void) {
+    g_dock_until = CACurrentMediaTime() + 0.5;
+}
+bool chrome_area_by_dock(void) {
+    bool yes = CACurrentMediaTime() <= g_dock_until;
+    g_dock_until = 0;
+    return yes;
+}
+
 void chrome_glide_panes(double ms, const double* curve) {
     if (!g_config.pane_glide || ms <= 0)
         return;
@@ -92,7 +105,7 @@ static bool glides(NSView* v) {
     NSNumber* yes = [seen objectForKey:c];
     if (!yes) {
         NSString* n = NSStringFromClass(c);
-        static NSString *pane = RXNS(RXN_193), *line = RXNS(RXN_183);
+        static NSString *pane = RXNS(RXN_202), *line = RXNS(RXN_192);
         yes = @([n hasPrefix:pane] || [n containsString:line]);
         [seen setObject:yes forKey:c];
     }
@@ -251,6 +264,10 @@ void glide_before(NSView* chrome, NSView* content, NSRect to) {
         g_area_at = CACurrentMediaTime();
     if (g_ms < 0)
         return;
+    if (g_config.pane_area_edge && !g_area_shared) {
+        g_ms = -1;
+        return;
+    }
     if (CACurrentMediaTime() > g_until || !g_config.pane_glide) {
         g_ms = -1;
         return;
@@ -266,6 +283,211 @@ void glide_before(NSView* chrome, NSView* content, NSRect to) {
     g_wait_until = CACurrentMediaTime() + 0.25;
     if (g_was.count)
         arm_land();
+}
+
+static CFTimeInterval g_still_until;
+void glide_drop(NSView* content, NSRect to) {
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!NSEqualRects(content.frame, to))
+        g_area_at = now;
+    g_ms = -1;
+    g_still_until = now + 0.3;
+}
+
+namespace {
+enum : int { kCropTop = 1, kCropBottom = 2, kCropLeft = 4, kCropRight = 8 };
+struct CropWait {
+    NSRect from;
+    int sides;
+};
+std::vector<std::pair<__weak NSView*, CropWait>> g_crop_after;
+NSMapTable<NSView*, NSArray*>* g_crop_clip;
+double g_crop_ms;
+CFTimeInterval g_crop_start, g_crop_until;
+CAMediaTimingFunction* g_crop_timing;
+}
+
+static CGFloat round_corner(CALayer* l, int depth) {
+    if (l.masksToBounds && l.cornerRadius > 0)
+        return l.cornerRadius;
+    if (depth < 8)
+        for (CALayer* s in l.sublayers)
+            if (CGFloat r = round_corner(s, depth + 1))
+                return r;
+    return 0;
+}
+
+static void crop_end(NSView* v) {
+    NSArray* was = [g_crop_clip objectForKey:v];
+    CALayer* l = v.layer;
+    if (!was || !l)
+        return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [l removeAnimationForKey:@"rexui.crop.bounds"];
+    [l removeAnimationForKey:@"rexui.crop.position"];
+    l.masksToBounds = [was[0] boolValue];
+    l.cornerRadius = [was[1] doubleValue];
+    [CATransaction commit];
+    [g_crop_clip removeObjectForKey:v];
+}
+
+static void crop(NSView* v, NSRect from_w, NSRect to_w, int sides, bool hold) {
+    CALayer* l = v.layer;
+    NSView* sup = v.superview;
+    if (!l || !sup || l.superlayer != sup.layer || !g_crop_timing)
+        return;
+    NSRect from = [sup convertRect:from_w fromView:nil], to = [sup convertRect:to_w fromView:nil];
+    if (NSEqualRects(from, to) || from.size.width < 1 || from.size.height < 1 || to.size.width < 1
+        || to.size.height < 1)
+        return;
+    CGSize c = l.bounds.size;
+    bool top = sides & kCropTop, bottom = sides & kCropBottom;
+    auto box = [&](NSRect r) {
+        CGFloat ox = (sides & kCropRight) && !(sides & kCropLeft) ? c.width - r.size.width : 0;
+        CGFloat oy = (v.isFlipped ? bottom && !top : top && !bottom) ? c.height - r.size.height : 0;
+        return [NSValue valueWithRect:NSMakeRect(ox, oy, r.size.width, r.size.height)];
+    };
+    auto at = [&](NSRect r) {
+        return [NSValue valueWithPoint:NSMakePoint(r.origin.x + l.anchorPoint.x * r.size.width,
+                                                   r.origin.y + l.anchorPoint.y * r.size.height)];
+    };
+    if (![g_crop_clip objectForKey:v]) {
+        if (!g_crop_clip)
+            g_crop_clip = [NSMapTable weakToStrongObjectsMapTable];
+        [g_crop_clip setObject:@[@(l.masksToBounds), @(l.cornerRadius)] forKey:v];
+    }
+    CGFloat corner = round_corner(l, 0);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    l.masksToBounds = YES;
+    if (corner > 0)
+        l.cornerRadius = corner;
+    CABasicAnimation *b = [CABasicAnimation animationWithKeyPath:@"bounds"],
+                     *p = [CABasicAnimation animationWithKeyPath:@"position"];
+    b.fromValue = box(from), b.toValue = box(to);
+    p.fromValue = at(from), p.toValue = at(to);
+    for (CABasicAnimation* a in @[b, p]) {
+        a.duration = g_crop_ms / 1000;
+        a.timingFunction = g_crop_timing;
+        a.beginTime = [l convertTime:g_crop_start fromLayer:nil];
+        a.fillMode = kCAFillModeBoth;
+        a.removedOnCompletion = NO;
+    }
+    [l addAnimation:b forKey:@"rexui.crop.bounds"];
+    [l addAnimation:p forKey:@"rexui.crop.position"];
+    [CATransaction commit];
+    if (!hold) {
+        __weak NSView* weak = v;
+        CFTimeInterval until = g_crop_until;
+        dispatch_after(
+            dispatch_time(DISPATCH_TIME_NOW, (int64_t)((g_crop_until - CACurrentMediaTime() + 0.05) * NSEC_PER_SEC)),
+            dispatch_get_main_queue(), ^{
+                if (NSView* x = weak; x && until == g_crop_until)
+                    crop_end(x);
+            });
+    }
+}
+
+static void crop_frame_set(NSView* v) {
+    if (g_crop_after.empty() && !g_crop_clip.count)
+        return;
+    if ([g_crop_clip objectForKey:v] && [v.layer animationForKey:@"rexui.crop.bounds"]
+        && CACurrentMediaTime() >= g_crop_until - 0.02) {
+        crop_end(v);
+        return;
+    }
+    if (CACurrentMediaTime() > g_crop_until + 0.5) {
+        g_crop_after.clear();
+        return;
+    }
+    for (auto& [w, wait] : g_crop_after) {
+        if (w != v)
+            continue;
+        static bool armed;
+        if (armed)
+            return;
+        armed = true;
+        each_commit(^bool {
+            armed = false;
+            auto waiting = std::move(g_crop_after);
+            g_crop_after.clear();
+            for (auto& [x, cw] : waiting)
+                if (NSView* view = x) {
+                    NSRect now = [view convertRect:view.bounds toView:nil];
+                    if (!NSEqualRects(now, cw.from))
+                        crop(view, cw.from, now, cw.sides, false);
+                    else
+                        g_crop_after.push_back({view, cw});
+                }
+            return false;
+        });
+        return;
+    }
+}
+
+bool edge_crop_timing(void) {
+    if (g_ms < 0 || CACurrentMediaTime() > g_until)
+        return false;
+    g_crop_ms = g_ms;
+    g_crop_timing = g_eased ? [CAMediaTimingFunction functionWithControlPoints:0.65:0:0.35:1]
+                            : [CAMediaTimingFunction functionWithControlPoints:g_curve[0]:g_curve[1]:g_curve[2
+    ]:g_curve[3]];
+    g_crop_start = CACurrentMediaTime();
+    g_crop_until = g_crop_start + g_crop_ms / 1000;
+    return true;
+}
+
+double edge_crop_ms(void) {
+    return g_crop_ms;
+}
+
+static void collect(NSView* v, NSMutableArray<NSView*>* out, int depth);
+
+int edge_crop(NSView* content, NSRect was, NSRect now, bool hold) {
+    CGFloat d[4] = {NSMaxY(now) - NSMaxY(was), NSMinY(was) - NSMinY(now), NSMinX(was) - NSMinX(now),
+                    NSMaxX(now) - NSMaxX(was)};
+    NSMutableArray<NSView*>* views = [NSMutableArray array];
+    collect(content, views, 0);
+    CGFloat ext[4] = {-CGFLOAT_MAX, CGFLOAT_MAX, CGFLOAT_MAX, -CGFLOAT_MAX};
+    std::vector<NSRect> rects;
+    for (NSView* v in views) {
+        NSRect r = v.hiddenOrHasHiddenAncestor || !v.window ? NSZeroRect : [v convertRect:v.bounds toView:nil];
+        rects.push_back(r);
+        if (r.size.width < 30 || r.size.height < 30)
+            continue;
+        ext[0] = MAX(ext[0], NSMaxY(r)), ext[1] = MIN(ext[1], NSMinY(r)), ext[2] = MIN(ext[2], NSMinX(r)),
+        ext[3] = MAX(ext[3], NSMaxX(r));
+    }
+    int n = 0;
+    for (NSUInteger i = 0; i < views.count; i++) {
+        NSRect r = rects[i], to = r;
+        if (r.size.width < 1)
+            continue;
+        int sides = 0;
+        if (d[0] && fabs(NSMaxY(r) - ext[0]) < 2)
+            sides |= kCropTop, to.size.height += d[0];
+        if (d[1] && fabs(NSMinY(r) - ext[1]) < 2)
+            sides |= kCropBottom, to.origin.y -= d[1], to.size.height += d[1];
+        if (d[2] && fabs(NSMinX(r) - ext[2]) < 2)
+            sides |= kCropLeft, to.origin.x -= d[2], to.size.width += d[2];
+        if (d[3] && fabs(NSMaxX(r) - ext[3]) < 2)
+            sides |= kCropRight, to.size.width += d[3];
+        if (!sides)
+            continue;
+        n++;
+        if (hold)
+            crop(views[i], r, to, sides, true);
+        else
+            g_crop_after.push_back({views[i], {r, sides}});
+    }
+    return n;
+}
+
+void edge_crop_cancel(void) {
+    g_crop_after.clear();
+    for (NSView* v in [[g_crop_clip keyEnumerator] allObjects])
+        crop_end(v);
 }
 
 void glide_panes_from_now(NSView* chrome, NSView* content, double wait_s, bool others, CGRect from,
@@ -330,13 +552,91 @@ static void pop(NSView* v) {
     [l addAnimation:fade forKey:@"rexui.glide.opacity"];
 }
 
+static constexpr double kRevealMs = 90;
+static NSRect g_expected;
+static CFTimeInterval g_expected_until;
+static __weak NSView* g_expected_view;
+static NSHashTable<NSView*>* g_before;
+static bool pane_sized(NSRect r) {
+    return r.size.width >= 30 && r.size.height >= 30;
+}
+static bool expecting(void) {
+    return g_before && !g_expected_view && CACurrentMediaTime() <= g_expected_until;
+}
+static bool expected(NSView* v) {
+    NSView* came = g_expected_view;
+    if (v == came)
+        return true;
+    if (came || !expecting() || [g_before containsObject:v] || v.hiddenOrHasHiddenAncestor || !v.window)
+        return false;
+    NSRect r = [v convertRect:v.bounds toView:nil];
+    if (!pane_sized(r) || !NSIntersectsRect(r, g_expected))
+        return false;
+    g_expected_view = v;
+    CALayer* l = v.layer;
+    for (NSString* key in @[@"rexui.glide.position", @"rexui.glide.transform", @"rexui.glide.opacity"])
+        [l removeAnimationForKey:key];
+    CABasicAnimation* a = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    a.fromValue = a.toValue = @0;
+    a.duration = MAX(0.1, g_expected_until - CACurrentMediaTime());
+    [l addAnimation:a forKey:@"rexui.arrival"];
+    return true;
+}
+static void hook_host_class(Class c);
+void motion_arrival(NSRect anchor, double secs) {
+    g_expected = anchor, g_expected_until = CACurrentMediaTime() + secs, g_expected_view = nil;
+    g_before = [NSHashTable weakObjectsHashTable];
+    NSMutableArray<NSView*>* now = [NSMutableArray array];
+    for (NSWindow* w in NSApp.windows) {
+        NSView* chrome = is_rex_window(w) && w.isVisible ? chrome_of(w) : nil;
+        if (NSView* content = chrome ? chrome_content(chrome) : nil)
+            collect(content, now, 0);
+    }
+    for (NSView* v in now) {
+        if (!v.hiddenOrHasHiddenAncestor)
+            [g_before addObject:v];
+        if (!host_orig(v))
+            hook_host_class(object_getClass(v));
+    }
+    room_settle(secs);
+    const CFTimeInterval mine = g_expected_until;
+    each_commit(^bool {
+        if (mine != g_expected_until || !expecting())
+            return false;
+        NSMutableArray<NSView*>* all = [NSMutableArray array];
+        for (NSWindow* w in NSApp.windows) {
+            NSView* chrome = is_rex_window(w) && w.isVisible ? chrome_of(w) : nil;
+            if (NSView* content = chrome ? chrome_content(chrome) : nil)
+                collect(content, all, 0);
+        }
+        for (NSView* v in all)
+            if (expected(v))
+                return false;
+        return true;
+    });
+}
+NSRect motion_arrived(void) {
+    NSView* v = g_expected_view;
+    return v.window ? [v convertRect:v.bounds toView:nil] : NSZeroRect;
+}
+void motion_arrival_done(void) {
+    if (CALayer* l = g_expected_view.layer; [l animationForKey:@"rexui.arrival"]) {
+        CABasicAnimation* a = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        a.fromValue = @0, a.toValue = @(l.opacity);
+        a.duration = kRevealMs / 1000;
+        [l addAnimation:a forKey:@"rexui.arrival"];
+    }
+    g_expected_view = nil, g_expected_until = 0, g_before = nil;
+    room_end();
+}
+
 static void pop_new(void) {
     if (!g_layouts.count || g_run_ms <= 0 || !g_chrome)
         return;
     for (NSView* sup in g_layouts) {
         for (NSView* s in sup.subviews) {
             CALayer* l = s.layer;
-            if (glides(s) && l && !l.presentationLayer && !s.hiddenOrHasHiddenAncestor && s.window)
+            if (glides(s) && l && !l.presentationLayer && !s.hiddenOrHasHiddenAncestor && s.window && !expected(s))
                 pop(s);
         }
     }
@@ -355,11 +655,15 @@ static void note(NSView* v) {
     CALayer* l = v.layer;
     if (!l.superlayer || (g_was && [g_was objectForKey:v]))
         return;
+    if (v.hiddenOrHasHiddenAncestor || (g_before && ![g_before containsObject:v] && pane_sized(v.frame)))
+        return;
     NSWindow* w = v.window;
     if (!w || w.inLiveResize || NSEvent.pressedMouseButtons)
         return;
     CFTimeInterval now = CACurrentMediaTime();
     if (!g_config.pane_glide && now - g_area_at < 0.1)
+        return;
+    if (now < g_still_until)
         return;
     if (g_note_window != w)
         g_note_window = w, g_note_chrome = chrome_of(w);
@@ -370,6 +674,8 @@ static void note(NSView* v) {
         return;
     CGRect was = laid_out(l, chrome.layer);
     if (was.size.width < 1 || was.size.height < 1)
+        return;
+    if (!l.presentationLayer)
         return;
     bool fresh = !g_was;
     if (fresh) {
@@ -405,32 +711,37 @@ void motion_frame_filter(NSRect (^f)(NSView* v, NSRect asked)) {
     g_frame_filter = [f copy];
 }
 
+static __unsafe_unretained NSView* g_framing;
+
 static void host_set_frame(NSView* self, SEL sel, NSRect r) {
     const HostOrig* o = host_orig(self);
     if (auto f = g_frame_filter)
         r = f(self, r);
     if (!NSEqualRects(self.frame, r))
-        note(self);
+        note(self), crop_frame_set(self);
+    NSView* outer = g_framing;
+    g_framing = self;
     if (o)
         ((void (*)(id, SEL, NSRect))o->frame)(self, sel, r);
+    g_framing = outer;
 }
 
 static void host_set_origin(NSView* self, SEL sel, NSPoint p) {
     const HostOrig* o = host_orig(self);
-    if (auto f = g_frame_filter)
+    if (auto f = g_frame_filter; f && g_framing != self)
         p = f(self, NSMakeRect(p.x, p.y, self.frame.size.width, self.frame.size.height)).origin;
     if (!NSEqualPoints(self.frame.origin, p))
-        note(self);
+        note(self), crop_frame_set(self);
     if (o)
         ((void (*)(id, SEL, NSPoint))o->origin)(self, sel, p);
 }
 
 static void host_set_size(NSView* self, SEL sel, NSSize z) {
     const HostOrig* o = host_orig(self);
-    if (auto f = g_frame_filter)
+    if (auto f = g_frame_filter; f && g_framing != self)
         z = f(self, NSMakeRect(self.frame.origin.x, self.frame.origin.y, z.width, z.height)).size;
     if (!NSEqualSizes(self.frame.size, z))
-        note(self);
+        note(self), crop_frame_set(self);
     if (o)
         ((void (*)(id, SEL, NSSize))o->size)(self, sel, z);
 }

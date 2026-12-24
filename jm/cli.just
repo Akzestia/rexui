@@ -30,5 +30,6 @@ examples:
         name=$(basename "$src")
         case $name in shared | vanilla) continue ;; esac
         d=~/.config/rex/distros/$name
+        if [ -L "$d" ] && [ -d "$d/" ] && [ ! -f "$d/../../jm/cli.just" ]; then echo "$d is your own ($(readlink "$d")): left as it is"; continue; fi
         if [ -L "$d" ] || [ ! -e "$d" ]; then ln -sfn "$PWD/distros/$name" "$d"; else echo "$d is someone else's: left as it is"; fi
     done

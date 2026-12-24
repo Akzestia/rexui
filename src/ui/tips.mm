@@ -17,6 +17,8 @@ static NSString* cap_text(NSString* part) {
         @"alt": @"⌥",
         @"opt": @"⌥",
         @"ctrl": @"⌃",
+        @"fn": @"fn",
+        @"globe": @"🌐",
         @"left": @"←",
         @"right": @"→",
         @"up": @"↑",

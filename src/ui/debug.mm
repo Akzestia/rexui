@@ -1532,6 +1532,22 @@ static bool debug_key_is(int i, NSEvent* e) {
     return g_debug_keys[i].chord && chord_matches(*g_debug_keys[i].chord, e);
 }
 
+void debug_key_specs(void (^each)(NSString* option, NSString* spec)) {
+    for (const DebugKey& k : g_debug_keys) {
+        NSString* v = g_config.values[@(k.conf)] ?: @(k.fallback);
+        if (v.length && ![v isEqualToString:@"none"])
+            each([@(k.conf) stringByReplacingOccurrencesOfString:@"-" withString:@"_"], v);
+    }
+}
+
+bool debug_key_bound(NSEvent* e) {
+    debug_keys_read();
+    for (int i = 0; i < 2; i++)
+        if (debug_key_is(i, e))
+            return true;
+    return false;
+}
+
 bool debug_key(NSEvent* e) {
     if (g_picking && e.keyCode == 53) {
         stop_picking();

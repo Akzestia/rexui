@@ -4,7 +4,7 @@ use "components"
 
 Dock {
     side: "right"; width: 360; group: "side"
-    key: "cmd+shift+j"; title: qsTr("Missions"); icon: "flag.fill"
+    key: conf.values["endfield-missions-key"] || "cmd+shift+j"; title: qsTr("Missions"); icon: "flag.fill"
     color: surface; padding: 18; spacing: 16
 
     property bool light: false

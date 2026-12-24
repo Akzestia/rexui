@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 Dock {
     side: "top"; height: 40; span: "window"; resizable: false
+    key: "alt+`"
     verticalPadding: 7
     color: surface
     accent: primary
@@ -27,6 +28,7 @@ Dock {
     property bool light: scheme === "light" || (scheme === "auto" && !theme.dark)
     Palette { id: colours; chosen: palette; lightMode: light }
     property var pal: colours.pal
+    property bool lightPal: pal.key.endsWith("/light")
     function pick(name, light) { return colours.pick(name, light); }
     property int schemeColumns: 4
     function schemeRows() {
@@ -43,6 +45,12 @@ Dock {
         return out;
     }
     function current() { return colours.current(); }
+    function vivid(hex) {
+        const c = [1, 3, 5].map((i) => parseInt(String(hex).slice(i, i + 2), 16));
+        const low = Math.min(...c), span = Math.max(...c) - low;
+        if (!(span > 20)) return hex;
+        return "#" + c.map((v) => Math.round((v - low) / span * 255).toString(16).padStart(2, "0")).join("");
+    }
     property var surface: pal.surface
     property var container: pal.container
     property var containerHigh: pal.containerHigh
@@ -443,6 +451,7 @@ Dock {
                     color: surface; rounding: 25
                     padding: 18
                     property bool built: false
+                    Timer { interval: 300; running: !dash.built; repeat: false; onTriggered: dash.built = true }
                     Loader {
                         active: dash.open || dash.built
                         delegate: Column {
@@ -731,8 +740,8 @@ Dock {
 
                                     Shapes {
                                         moving: isPlaying
-                                        colors: [primaryContainer, secondaryContainer, tertiary, outlineVariant]
-                                        opacities: light ? [0.34, 0.34, 0.08, 0.2] : [0.16, 0.16, 0.04, 0.16]
+                                        colors: lightPal ? [vivid(primary), vivid(secondary), vivid(tertiary)] : [primaryContainer, secondaryContainer, tertiary, outlineVariant]
+                                        opacities: lightPal ? [0.14, 0.12, 0.1] : [0.16, 0.16, 0.04, 0.16]
                                     }
 
                                     Row {
@@ -857,7 +866,7 @@ Dock {
                                                         Icon { name: isOsu ? "trophy" : "quote.bubble"; font.size: 15; color: ink }
                                                         Text { text: isOsu ? qsTr("Best play") : qsTr("Lyrics"); font.size: 16; color: ink }
                                                         Item { grow: 1 }
-                                                        Text { text: lyricsState === "found" && !isOsu ? "LRCLIB" : ""; font.size: 11; color: outline }
+                                                        Text { text: lyricsState === "found" && !isOsu ? "LRCLIB" : ""; font.size: 11; color: ink }
                                                     }
                                                     Stack {
                                                         grow: 1
@@ -865,11 +874,12 @@ Dock {
                                                             visible: lyricsState === "found"
                                                             model: media.state.lyrics || []
                                                             reveal: Math.max(0, lyricLine); revealAlign: "center"; revealAnimation: 600
+                                                            revealHold: 4000
                                                             fade: 0.1; spacing: 8; verticalPadding: 24
                                                             delegate: Stack {
                                                                 Text {
                                                                     wrap: true; font.size: 14; text: modelData.text || ". . ."
-                                                                    color: index === lyricLine ? primary : outline
+                                                                    color: index === lyricLine ? primary : ink
                                                                     font.weight: index === lyricLine ? "medium" : "regular"
                                                                 }
                                                                 Button { onClicked: media.send({ seek: modelData.t }) }
@@ -887,14 +897,14 @@ Dock {
                                                         Column {
                                                             visible: lyricsState !== "found" && lyricsState !== "loading" && !isOsu
                                                             halign: "center"; valign: "center"; spacing: 8
-                                                            Text { text: ">_<"; font.size: 30; font.weight: "bold"; color: outline }
-                                                            Text { text: qsTr("No lyrics found"); font.size: 16; color: outline }
+                                                            Text { text: ">_<"; font.size: 30; font.weight: "bold"; color: inkDim }
+                                                            Text { text: qsTr("No lyrics found"); font.size: 16; color: inkDim }
                                                         }
                                                         Column {
                                                             visible: isOsu && !best
                                                             halign: "center"; valign: "center"; spacing: 8
-                                                            Icon { name: "trophy"; font.size: 34; color: outline }
-                                                            Text { text: qsTr("No plays on this difficulty yet"); font.size: 16; color: outline }
+                                                            Icon { name: "trophy"; font.size: 34; color: inkDim }
+                                                            Text { text: qsTr("No plays on this difficulty yet"); font.size: 16; color: inkDim }
                                                         }
                                                         Column {
                                                             visible: !!best; spacing: 8

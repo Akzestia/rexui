@@ -6,6 +6,7 @@ return {
     background_blur = 28,
     traffic_lights = false,
     tab_bar = false,
+    keyboard_layout = "dvorak.json",
     pane_buttons = false,
     pane_scrollbars = false,
     window_padding_y = { 6, 10 },

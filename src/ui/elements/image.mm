@@ -4,6 +4,8 @@
 
 #import <ImageIO/ImageIO.h>
 
+#include <objc/runtime.h>
+
 #include <cmath>
 
 @interface RXDecoded : NSObject
@@ -42,6 +44,13 @@ static CGFloat needed_px(CGSize box, CGFloat scale, NSString* fit, CGFloat iw, C
         : [fit isEqualToString:@"fill"]         ? MAX(sx, sy)
                                                 : MAX(sx, sy);
     return MIN(4096, MAX(iw, ih) * MIN(1.0, s));
+}
+
+static bool more_px(CGFloat need, CGFloat has, CGSize file) {
+    return need > has * 1.25 && has < MAX(file.width, file.height);
+}
+static bool fewer_px(CGFloat need, CGFloat has) {
+    return need < has / 2 && has > 256;
 }
 
 CF_RETURNS_RETAINED static CGImageRef decode_at(CGImageSourceRef src, size_t index, CGFloat max_px) {
@@ -145,6 +154,28 @@ void apply_gif_rate(RXNode* n) {
     layer.speed = rate;
 }
 
+@interface RXShown : NSObject
+@property(nonatomic, strong) RXDecoded* image;
+@property(nonatomic, strong) RXGif* gif;
+@end
+@implementation RXShown
+@end
+static char k_shown;
+static NSMapTable<NSString*, RXShown*>* shown_images(void) {
+    static NSMapTable* t = [NSMapTable strongToWeakObjectsMapTable];
+    return t;
+}
+static void note_shown(RXNode* n, NSString* source, RXDecoded* image, RXGif* gif) {
+    RXShown* s = nil;
+    if (image && source.length) {
+        s = [RXShown new];
+        s.image = image;
+        s.gif = gif;
+        [shown_images() setObject:s forKey:source];
+    }
+    objc_setAssociatedObject(n, &k_shown, s, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 static NSString* cache_key(NSString* source, CGFloat px) {
     return [NSString stringWithFormat:@"%.0f %@", bucket(px), source];
 }
@@ -159,13 +190,14 @@ static void tell_status(RXNode* n, NSString* status, NSString* error) {
         doc_call(n.doc, @"emit", @[@(n.uid), @"failed", @[error]]);
 }
 
-static void show_image(RXNode* n, NSString* source, RXDecoded* image, NSString* key) {
+static void show_image(RXNode* n, NSString* source, RXDecoded* image, RXGif* gif) {
     if (![n.loaded isEqualToString:source])
         return;
     if (source.length)
         tell_status(n, image ? @"ready" : @"error", image ? nil : [@"could not load " stringByAppendingString:source]);
     else
         tell_status(n, @"", nil);
+    note_shown(n, source, image, gif);
     CGFloat scale = backing_scale();
     n.layer.contents = image.image;
     n.layer.contentsScale = scale;
@@ -174,7 +206,7 @@ static void show_image(RXNode* n, NSString* source, RXDecoded* image, NSString* 
     n.layer.minificationFilter = kCAFilterTrilinear;
     n.image_size = image ? image.size : CGSizeZero;
     invalidate(n);
-    play_gif(n, image && key ? [gif_cache() objectForKey:key] : nil);
+    play_gif(n, image ? gif : nil);
     if (n.doc)
         schedule_layout(n.doc, false);
 }
@@ -227,9 +259,18 @@ void apply_image_source(RXNode* n) {
     bool gif = [source.pathExtension.lowercaseString isEqualToString:@"gif"];
     NSString* key = cache_key(source, want);
     RXDecoded* cached = [image_cache() objectForKey:key];
-    if (cached && (!gif || [gif_cache() objectForKey:key])) {
-        show_image(n, source, cached, key);
+    RXGif* frames = gif ? [gif_cache() objectForKey:key] : nil;
+    if (cached && (!gif || frames)) {
+        show_image(n, source, cached, frames);
         return;
+    }
+    if (RXShown* other = [shown_images() objectForKey:source]; other && (!gif || other.gif)) {
+        RXDecoded* has = other.image;
+        const CGFloat need = needed_px(box, scale, fit, has.native.width, has.native.height);
+        const bool enough = !more_px(need, has.pixels, has.native) && !fewer_px(need, has.pixels);
+        show_image(n, source, has, other.gif);
+        if (enough)
+            return;
     }
     __weak RXNode* weak = n;
     auto decode = ^(NSData* data) {
@@ -264,7 +305,7 @@ void apply_image_source(RXNode* n) {
             else if (data)
                 rexui_log([NSString stringWithFormat:@"could not load image %@", source]);
             if (RXNode* n2 = weak)
-                show_image(n2, source, image, key);
+                show_image(n2, source, image, anim);
         });
     };
     if (files_image(source, ^(NSData* data) {
@@ -311,9 +352,7 @@ void image_resized(RXNode* n) {
         return;
     CGSize b = n.layer.bounds.size;
     CGFloat need = needed_px(b, backing_scale(), str(n, P::fit, @"cover"), n.image_native.width, n.image_native.height);
-    bool grow = need > n.image_px * 1.25 && n.image_px < MAX(n.image_native.width, n.image_native.height);
-    bool shrink = need < n.image_px / 2 && n.image_px > 256;
-    if (!grow && !shrink)
+    if (!more_px(need, n.image_px, n.image_native) && !fewer_px(need, n.image_px))
         return;
     n.loaded = nil;
     apply_image_source(n);

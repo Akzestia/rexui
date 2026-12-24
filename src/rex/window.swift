@@ -4,17 +4,17 @@ import AppKit
 
 enum RexWindow {
     static func windowModel() -> AnyObject? {
-        guard let rex = Rex.shared, let src = rex_body_capture(),
-            let wm = field(swiftValue(at: src, meta: rex.stack), rxs(RXN_042)), type(of: wm) is AnyClass
-        else { return nil }
+        guard let captured = Shown.captured(), let wm = field(captured, rxs(RXN_042)), type(of: wm) is AnyClass else {
+            return nil
+        }
         return wm as AnyObject
     }
 
     static let presenters = [
-        "commandPalette": rxs(RXN_119), "sessionPicker": rxs(RXN_120), "themePicker": rxs(RXN_121),
-        "activity": rxs(RXN_122), "shortcuts": rxs(RXN_123), "sessions": rxs(RXN_124),
-        "goToDirectory": rxs(RXN_125), "movePaneToTab": rxs(RXN_126),
-        "switchHost": rxs(RXN_127), "removeHost": rxs(RXN_128), "restartServer": rxs(RXN_129),
+        "commandPalette": rxs(RXN_122), "sessionPicker": rxs(RXN_123), "themePicker": rxs(RXN_124),
+        "activity": rxs(RXN_125), "shortcuts": rxs(RXN_126), "sessions": rxs(RXN_127),
+        "goToDirectory": rxs(RXN_128), "movePaneToTab": rxs(RXN_129),
+        "switchHost": rxs(RXN_130), "removeHost": rxs(RXN_131), "restartServer": rxs(RXN_132),
     ]
 
     static func call(_ name: String) -> Bool {
@@ -37,13 +37,13 @@ enum RexWindow {
     }
 
     static func pendingKeys() -> [String: Any] {
-        guard let ac = RexApp.object(rxs(RXN_130)), let path = field(ac, rxs(RXN_131)) else { return [:] }
+        guard let ac = RexApp.object(rxs(RXN_133)), let path = field(ac, rxs(RXN_134)) else { return [:] }
         let modes =
-            field(path, rxs(RXN_132)).map {
+            field(path, rxs(RXN_135)).map {
                 Mirror(reflecting: $0).children.compactMap { field($0.value, rxs(RXN_014)) as? String }
             } ?? []
         var keys: [String] = []
-        if let pk = unwrap(field(path, rxs(RXN_067))), let list = field(pk, rxs(RXN_067)) {
+        if let pk = unwrap(field(path, rxs(RXN_070))), let list = field(pk, rxs(RXN_070)) {
             keys = Mirror(reflecting: list).children.map {
                 Activity.raw($0.value).isEmpty ? String(describing: $0.value) : Activity.raw($0.value)
             }
@@ -106,7 +106,7 @@ enum Wraps {
     }
 
     static func activityPopover() {
-        guard let p = slot(rxs(RXN_122)), let fn = p.load(as: UnsafeRawPointer?.self), fn != gateTrampoline else {
+        guard let p = slot(rxs(RXN_125)), let fn = p.load(as: UnsafeRawPointer?.self), fn != gateTrampoline else {
             return
         }
         let ctx = p.load(fromByteOffset: 8, as: UnsafeRawPointer?.self)
@@ -114,18 +114,18 @@ enum Wraps {
         p.storeBytes(
             of: UnsafeRawPointer(Unmanaged.passRetained(g).toOpaque()), toByteOffset: 8, as: UnsafeRawPointer.self)
         p.storeBytes(of: gateTrampoline, as: UnsafeRawPointer.self)
-        if activity == nil { rexLog("activity: Rex's \(rxs(RXN_122)) gated (activity.delegate)") }
+        if activity == nil { rexLog("activity: Rex's \(rxs(RXN_125)) gated (activity.delegate)") }
         activity = g
     }
 
     static func focusFailure() {
-        guard let p = slot(rxs(RXN_133)), let fn = p.load(as: UnsafeRawPointer?.self), fn != trampoline else { return }
+        guard let p = slot(rxs(RXN_136)), let fn = p.load(as: UnsafeRawPointer?.self), fn != trampoline else { return }
         let ctx = p.load(fromByteOffset: 8, as: UnsafeRawPointer?.self)
         let w = ClosureWrap(fn: fn, ctx: ctx, note: { _ in rex_focus_edge() })
         p.storeBytes(
             of: UnsafeRawPointer(Unmanaged.passRetained(w).toOpaque()), toByteOffset: 8, as: UnsafeRawPointer.self)
         p.storeBytes(of: trampoline, as: UnsafeRawPointer.self)
-        if focus == nil { rexLog("keys: Rex's \(rxs(RXN_133)) wrapped (onFocusEdge)") }
+        if focus == nil { rexLog("keys: Rex's \(rxs(RXN_136)) wrapped (onFocusEdge)") }
         focus = w
     }
 }

@@ -65,6 +65,7 @@ extern NSString* g_session_id;
 - (void)needsLayout;
 - (NSView*)fileView;
 - (void)placeIn:(NSView*)surface;
+- (bool)rooted;
 - (void)takeOut;
 - (void)press:(NSEvent*)e;
 - (void)send:(NSEvent*)e;
@@ -106,6 +107,7 @@ extern NSString* g_session_id;
 @property bool full;
 @property(nonatomic, strong) id keysNote;
 @property bool wantsFull;
+@property NSSize lentSize;
 @end
 
 static CGFloat fit_host(CALayer* host, NSRect l, NSRect b, NSPoint* in);
@@ -331,7 +333,7 @@ bool stays_rex(RXPaneApp* app, NSEvent* e) {
 }
 
 Class surface_class(void) {
-    static Class c = NSClassFromString(RXNS(RXN_165)) ?: NSClassFromString(RXNS(RXN_164));
+    static Class c = NSClassFromString(RXNS(RXN_171)) ?: NSClassFromString(RXNS(RXN_170));
     return c;
 }
 
@@ -737,9 +739,13 @@ void attach_term(RXPaneApp* app, NSView* live) {
             [doc removeFromSuperview];
         if (doc && doc.layer.superlayer != clip)
             [clip addSublayer:doc.layer];
-        if (doc && !NSEqualSizes(doc.frame.size, clip.bounds.size)) {
-            [doc setFrameSize:clip.bounds.size];
-            doc.layer.frame = clip.bounds;
+        CGFloat s = ui_dock_window().backingScaleFactor > 0 ? ui_dock_window().backingScaleFactor : 1;
+        NSSize size =
+            NSMakeSize(floor(clip.bounds.size.width * s + 0.5) / s, floor(clip.bounds.size.height * s + 0.5) / s);
+        app.lentSize = size;
+        if (doc && !NSEqualSizes(doc.frame.size, size)) {
+            [doc setFrameSize:size];
+            doc.layer.frame = CGRectMake(0, 0, size.width, size.height);
             ui_pane_layout(app.doc, doc.bounds);
         }
         web_pane_pictures(app.doc, true, term_block_drawn(app.block));
@@ -781,28 +787,38 @@ void note_file_keys(RXPaneApp* app, NSWindow* w);
 void keys_back(RXPaneApp* app, NSWindow* w, NSView* surface);
 static bool g_slide_shown;
 
+static NSView* rex_content(NSDictionary<NSString*, NSView*>** panes) {
+    *panes = nil;
+    for (NSWindow* w in NSApp.windows) {
+        NSView* chrome = is_rex_window(w) && w.isVisible ? chrome_of(w) : nil;
+        NSView* content = chrome ? chrome_content(chrome) : nil;
+        if (!content)
+            continue;
+        void* raw = rex_panes((__bridge const void*)content);
+        *panes = raw ? (__bridge_transfer NSDictionary*)raw : nil;
+        return content;
+    }
+    return nil;
+}
+
+static NSView* block_surface(NSView* content, NSDictionary<NSString*, NSView*>* panes, NSString* block) {
+    NSView* pane = panes[block];
+    if (!pane && content) {
+        const void *p = nullptr, *layer = nullptr;
+        if (rex_floating_pane((__bridge const void*)content, block.UTF8String, &p, &layer))
+            pane = (__bridge NSView*)p;
+    }
+    return pane ? surface_in(pane, 0) : nil;
+}
+
 void attach_all(void) {
     if (!g_apps.count)
         return;
     NSDictionary<NSString*, NSView*>* panes = nil;
-    NSView* content = nil;
-    for (NSWindow* w in NSApp.windows) {
-        NSView* chrome = is_rex_window(w) && w.isVisible ? chrome_of(w) : nil;
-        if (!(content = chrome ? chrome_content(chrome) : nil))
-            continue;
-        void* raw = rex_panes((__bridge const void*)content);
-        panes = raw ? (__bridge_transfer NSDictionary*)raw : nil;
-        break;
-    }
+    NSView* content = rex_content(&panes);
     RXPaneApp* keys_app = g_keys_app;
     for (RXPaneApp* app in g_apps.allValues) {
-        NSView* pane = panes[app.block];
-        if (!pane && content) {
-            const void *p = nullptr, *layer = nullptr;
-            if (rex_floating_pane((__bridge const void*)content, app.block.UTF8String, &p, &layer))
-                pane = (__bridge NSView*)p;
-        }
-        NSView* live = pane ? surface_in(pane, 0) : nil;
+        NSView* live = block_surface(content, panes, app.block);
         if (live && app.doc && !app.view.surface && rex_slide_busy() && !g_slide_shown)
             live = nil;
         attach_term(app, live);
@@ -825,11 +841,46 @@ void attach_all(void) {
                 page_takes_keys(surface.window, surface);
         } else if (!surface && v.surface) {
             [v takeOut];
+        } else if (surface && [v rooted]) {
+            rexui_log(
+                [NSString stringWithFormat:@"panes: %@ in %@ had no layer in its pane: put back", app.name, app.block]);
         }
         if (surface && app.wantsFull && !app.full && !app.doc)
             set_full(app, true);
         report(app);
     }
+}
+
+static bool shown_moved(void) {
+    NSDictionary<NSString*, NSView*>* panes = nil;
+    NSView* content = nil;
+    for (RXPaneApp* app in g_apps.allValues) {
+        NSView* had = app.view.surface;
+        if (!had)
+            continue;
+        if (!content && !(content = rex_content(&panes)))
+            return false;
+        if (block_surface(content, panes, app.block) != had)
+            return true;
+    }
+    return false;
+}
+
+void rex_rendered(void) {
+    static bool armed;
+    if (armed || !g_apps.count)
+        return;
+    armed = true;
+    each_commit(^bool {
+        armed = false;
+        if (shown_moved())
+            attach_all();
+        return false;
+    });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (shown_moved())
+            attach_all();
+    });
 }
 
 void schedule_attach(void) {
@@ -1849,6 +1900,12 @@ bool panes_app_full(NSString* block) {
     return app && app.full;
 }
 
+bool panes_file_shown(NSString* block, NSString* path) {
+    RXPaneApp* app = block ? g_apps[block] : nil;
+    NSView *doc = app.view.docView, *surface = app.view.surface;
+    return app.doc && [ui_pane_path(app.doc) isEqual:path] && surface.window && doc.superview == surface
+        && doc.layer.superlayer == surface.layer;
+}
 id panes_doc_of_block(NSString* block) {
     return block ? g_apps[block].doc : nil;
 }
@@ -2018,8 +2075,17 @@ extern "C" void panes_layer_resized(CALayer* l) {
             _docView.frame = holder.bounds;
             [holder addSubview:_docView];
         }
+        [self rooted];
         if (holder && !NSEqualRects(_docView.frame, holder.bounds))
             _docView.frame = holder.bounds;
+        if (holder == self.surface && held && held.lentSize.width > 0) {
+            NSSize lent = held.lentSize, now = holder.bounds.size;
+            held.lentSize = NSZeroSize;
+            if (fabs(lent.width - now.width) > 0.01 || fabs(lent.height - now.height) > 0.01)
+                rexui_log([NSString
+                    stringWithFormat:@"panes: %@ in %@ handed over at %.2fx%.2f, drawn in the slide at %.2fx%.2f",
+                                     held.name, held.block, now.width, now.height, lent.width, lent.height]);
+        }
         ui_pane_layout(doc, _docView.bounds);
     }
     if (held)
@@ -2052,6 +2118,17 @@ extern "C" void panes_layer_resized(CALayer* l) {
         _layoutQueued = false;
         [self layout];
     });
+}
+
+- (bool)rooted {
+    NSView* s = self.surface;
+    if (!s.layer || self.fullIn || _docView.superview != s || !_docView.layer || _docView.layer.superlayer == s.layer)
+        return false;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [s.layer addSublayer:_docView.layer];
+    [CATransaction commit];
+    return true;
 }
 
 - (void)placeIn:(NSView*)surface {
@@ -2499,8 +2576,24 @@ bool panes_event(NSEvent* e) {
     return false;
 }
 
+bool panes_app_keeps(NSEvent* e) {
+    NSWindow* ew = e.window;
+    NSResponder* fr = ew.firstResponder;
+    for (RXPaneApp* app in g_apps.allValues) {
+        RXAppPane* v = app.view;
+        if (app.doc || !app.live || v.window != ew || (!app.full && (!v.superview || fr != v.superview)))
+            continue;
+        if (app_owns(app, e))
+            return true;
+    }
+    return false;
+}
+
 void panes_attach_soon(void) {
     schedule_attach();
+}
+void panes_rex_rendered(void) {
+    rex_rendered();
 }
 void panes_keys_changed(void) {
     g_rex_chords = nil;
@@ -2516,7 +2609,7 @@ bool panes_rex_key(NSEvent* e) {
     bool edit = [@[@"c", @"v", @"x", @"a", @"z"] containsObject:k]
         && (mods == NSEventModifierFlagCommand
             || (mods == (NSEventModifierFlagCommand | NSEventModifierFlagShift) && [k isEqual:@"z"]));
-    if (edit || is_full_key(e) || web_takes_key(e) || !rex_binds(e))
+    if (edit || is_full_key(e) || web_takes_key(e) || !rex_binds(e) || ui_key_ours(e))
         return false;
     for (RXPaneApp* app in g_apps.allValues) {
         NSView* surface = app.view.surface;

@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: LicenseRef-rexui-1.0
 #include "base/trace.h"
 #include "chrome/chrome.h"
+#include "core/motion/bounce.h"
 #include "rex/rex.h"
 
 #include <cmath>
 
 static Class surface_class(void) {
-    static Class cls = NSClassFromString(RXNS(RXN_164));
+    static Class cls = NSClassFromString(RXNS(RXN_170));
     return cls;
 }
 
@@ -160,8 +161,7 @@ static double send(NSView* view, double dy, NSEventPhase phase, BOOL inverted, d
     CFTimeInterval grace;
     double cell;
     BOOL inverted;
-    double x, v;
-    bool hit;
+    rx::motion::Bounce b;
     BOOL masked;
 }
 - (void)frame:(const RXFrame*)f;
@@ -176,7 +176,7 @@ static void term_scroll_tick(id owner, const RXFrame* f) {
     tick = 0;
     last = 0;
     began = false;
-    hit = false;
+    b.hit = false;
 }
 
 - (void)place {
@@ -191,6 +191,7 @@ static void term_scroll_tick(id owner, const RXFrame* f) {
     CALayer* l = c.layer;
     if (!l)
         return;
+    const double x = b.x;
     bool on = x != 0;
     bool was_on = !CATransform3DIsIdentity(l.sublayerTransform);
     if (!on && !was_on)
@@ -209,7 +210,7 @@ static void term_scroll_tick(id owner, const RXFrame* f) {
 - (void)frame:(const RXFrame*)l {
     NSView* view_ = view;
     if (!view_.window) {
-        x = v = 0;
+        b = {};
         [self place];
         return [self stop];
     }
@@ -222,39 +223,25 @@ static void term_scroll_tick(id owner, const RXFrame* f) {
         step = remaining;
     double max = g_config.pane_scroll_bounce_size;
     double omega = g_config.pane_scroll_bounce_spring[0], zeta = g_config.pane_scroll_bounce_spring[1];
-    if (touching && x != 0 && step * x < 0) {
-        double back = fabs(step) < fabs(x) ? step : -x;
-        x += back, step -= back, remaining -= back;
+    if (touching) {
+        const double rest = b.take_in(step);
+        remaining -= step - rest, step = rest;
     }
     if (fabs(step) >= 0.01 || (step != 0 && step == remaining)) {
         remaining -= step;
         double left = send(view_, step, began ? NSEventPhaseChanged : NSEventPhaseBegan, inverted, cell);
         began = true;
         if (left != 0 && g_config.pane_scroll_bounce && max > 0) {
-            if (touching) {
-                double give = 1 - std::min(fabs(x) / max, 1.0);
-                x = std::clamp(x + left * give * give, -max, max);
-                v = 0;
-            } else if (!hit) {
-                double vmax = max * omega * M_E;
-                v = std::clamp(v + left / dt, -vmax, vmax);
-                hit = true;
+            if (touching)
+                b.pull(left, max);
+            else if (b.meet(left, dt, max, omega))
                 remaining = 0;
-            }
         }
     }
-    if (!touching && (x != 0 || v != 0)) {
-        for (double t = dt; t > 0; t -= 1.0 / 480) {
-            double h = std::min(t, 1.0 / 480);
-            v += (-omega * omega * x - 2 * zeta * omega * v) * h;
-            x += v * h;
-        }
-        x = std::clamp(x, -max, max);
-        if (fabs(x) < 0.2 && fabs(v) < 8)
-            x = v = 0;
-    }
+    if (!touching && !b.still())
+        b.step(dt, max, omega, zeta);
     [self place];
-    if (remaining == 0 && !holding && x == 0 && v == 0) {
+    if (remaining == 0 && !holding && b.still()) {
         if (began)
             send(view_, 0, NSEventPhaseEnded, inverted, cell);
         [self stop];
@@ -291,13 +278,12 @@ static bool take(NSView* surface, NSEvent* e) {
         NSEventPhase p = e.phase, m = e.momentumPhase;
         CFTimeInterval now = CACurrentMediaTime();
         if (p & (NSEventPhaseMayBegin | NSEventPhaseBegan))
-            s->hit = false, s->v = 0;
+            s->b.caught();
         if (p & (NSEventPhaseMayBegin | NSEventPhaseBegan | NSEventPhaseChanged | NSEventPhaseStationary))
             s->touching = true;
         if (p & (NSEventPhaseEnded | NSEventPhaseCancelled)) {
             s->touching = false, s->grace = now + 0.1;
-            if (s->x != 0)
-                s->hit = true;
+            s->b.let_go();
         }
         if (m & (NSEventPhaseBegan | NSEventPhaseChanged))
             s->coasting = true;
@@ -311,7 +297,7 @@ static bool take(NSView* surface, NSEvent* e) {
         double rows = copysign(std::max(fabs(dy), 1.0), dy) * g_config.pane_scroll_lines;
         if (s->remaining * rows < 0)
             s->remaining = 0;
-        s->hit = false;
+        s->b.hit = false;
         s->remaining += rows * s->cell;
         s->tau = g_config.pane_scroll_ms / 3000;
     }

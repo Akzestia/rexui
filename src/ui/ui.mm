@@ -15,6 +15,7 @@ void ui_config_changed(void) {
     shaders_panes_changed();
     shaders_config_changed();
     web_config_changed();
+    ui_keys_changed();
     for (RXDoc* doc in g_docs) {
         if (doc.ctx)
             set_conf(doc);
@@ -105,7 +106,7 @@ bool ui_event(NSEvent* e) {
         outside_click(e);
         return context_right_click(e) || ui_press_event(e);
     case NSEventTypeFlagsChanged:
-        debug_flags_changed(e), term_flags_changed();
+        debug_flags_changed(e), term_flags_changed(), bar_carry_flags();
         return false;
     case NSEventTypeRightMouseUp:
         return context_right_click(e) || ui_press_event(e);
@@ -279,6 +280,9 @@ id ui_pane_open(NSString* path, NSString* block, NSArray<NSString*>* args, NSStr
     return doc;
 }
 
+NSString* ui_pane_path(id d) {
+    return ((RXDoc*)d).path;
+}
 NSView* ui_pane_view(id d) {
     return pane_root((RXDoc*)d, true);
 }
@@ -292,7 +296,7 @@ static NSString* pane_tool(void) {
     return [NSFileManager.defaultManager isExecutableFileAtPath:bin] ? bin : nil;
 }
 
-void ui_open_pane(NSString* widget, NSDictionary* o, void (^failed)(void)) {
+void ui_open_pane(NSString* widget, NSDictionary* o, void (^failed)(void), void (^made)(NSString* block)) {
     if (!widget.length || !g_session_id.length)
         return;
     NSURL* web = [widget hasPrefix:@"http://"] || [widget hasPrefix:@"https://"] ? [NSURL URLWithString:widget] : nil;
@@ -360,8 +364,18 @@ void ui_open_pane(NSString* widget, NSDictionary* o, void (^failed)(void)) {
     static dispatch_queue_t q = dispatch_queue_create("rexui.open-pane", DISPATCH_QUEUE_SERIAL);
     dispatch_async(q, ^{
         NSString* err = nil;
-        if (rex_cli(@[@"api", @"call", method, json], &err))
-            return;
+        if (NSData* out = rex_cli(@[@"api", @"call", method, json], &err)) {
+            NSDictionary* d = [NSJSONSerialization JSONObjectWithData:out options:0 error:nil];
+            NSArray* ids = [d isKindOfClass:NSDictionary.class] ? d[@"block_ids"] : nil;
+            NSString* b = [ids isKindOfClass:NSArray.class] && [ids.firstObject isKindOfClass:NSString.class]
+                ? ids.firstObject
+                : nil;
+            return dispatch_async(dispatch_get_main_queue(), ^{
+                pane_split_made(req[@"anchor_id"], b);
+                if (made)
+                    made(b);
+            });
+        }
         rexui_log([@"openPane: no pane: " stringByAppendingString:err ?: @"?"]);
         if (failed)
             dispatch_async(dispatch_get_main_queue(), failed);

@@ -7,10 +7,11 @@ enum Tabs {
         guard let rex = Rex.shared else { return }
         let ok = rex_body_hook(rex.stack, rex.stackWitnesses, Int32(rex.bodySlot))
         rexLog("tabs: \(rex.describe())\(ok ? "" : " (hook already installed)")")
+        Shown.start()
     }
 
     static func windows(_ captured: Any) -> [AnyObject] {
-        guard let hub = field(captured, rxs(RXN_136)), let session = field(hub, rxs(RXN_136)),
+        guard let hub = field(captured, rxs(RXN_139)), let session = field(hub, rxs(RXN_139)),
             let ws = field(session, rxs(RXN_006))
         else { return [] }
         return Mirror(reflecting: ws).children.map { $0.value as AnyObject }
@@ -20,14 +21,14 @@ enum Tabs {
 
     static func hubs(_ captured: Any) -> [AnyObject] {
         if let wm = field(captured, rxs(RXN_042)), let cache = field(wm, rxs(RXN_045)),
-            let all = field(cache, rxs(RXN_135))
+            let all = field(cache, rxs(RXN_138))
         {
             let hubs = Mirror(reflecting: all).children.compactMap {
                 field($0.value, rxs(RXN_003)).map { $0 as AnyObject }
             }
             if !hubs.isEmpty { return hubs }
         }
-        return field(captured, rxs(RXN_136)).map { [$0 as AnyObject] } ?? []
+        return field(captured, rxs(RXN_139)).map { [$0 as AnyObject] } ?? []
     }
 
     static func otherSessionTabs(_ captured: Any) -> [String] {
@@ -39,7 +40,7 @@ enum Tabs {
             }
         }
         return hubs(captured).compactMap { hub -> String? in
-            guard let s = field(hub, rxs(RXN_136)).map({ $0 as AnyObject }), s !== current else { return nil }
+            guard let s = field(hub, rxs(RXN_139)).map({ $0 as AnyObject }), s !== current else { return nil }
             if (field(s, rxs(RXN_005)) as? String)?.hasPrefix("rexui-") == true { return nil }
             return field(s, rxs(RXN_004)).flatMap { selected["\($0)"] }
                 ?? unwrap(field(s, rxs(RXN_047))).map { "\($0)" }
@@ -47,7 +48,7 @@ enum Tabs {
     }
 
     static func session(_ captured: Any) -> AnyObject? {
-        field(captured, rxs(RXN_136)).flatMap { field($0, rxs(RXN_136)) }.map { $0 as AnyObject }
+        field(captured, rxs(RXN_139)).flatMap { field($0, rxs(RXN_139)) }.map { $0 as AnyObject }
     }
     static func sessionKey(_ s: AnyObject) -> String {
         field(s, rxs(RXN_004)).map { "\($0)" } ?? "\(ObjectIdentifier(s))"
@@ -67,6 +68,12 @@ func fields(_ v: Any) -> [String: Any] {
     var out: [String: Any] = [:]
     for c in Mirror(reflecting: v).children { if let l = c.label, out[l] == nil { out[l] = c.value } }
     return out
+}
+
+func elements(_ v: Any) -> [Any] {
+    func all<S: Sequence>(_ s: S) -> [Any] { s.map { $0 } }
+    if let s = v as? any Sequence { return all(s) }
+    return Mirror(reflecting: v).children.map(\.value)
 }
 
 func unwrap(_ v: Any?) -> Any? {
@@ -128,6 +135,6 @@ func rexLog(_ s: String) { rex_log(s) }
 @_cdecl("rex_tabs_start") public func rexTabsStart() { Tabs.start() }
 
 @_cdecl("rex_tab_count") public func rexTabCount() -> Int {
-    guard let rex = Rex.shared, let src = rex_body_capture() else { return 0 }
-    return Tabs.windows(swiftValue(at: src, meta: rex.stack)).count
+    guard let captured = Shown.captured() else { return 0 }
+    return Tabs.windows(captured).count
 }

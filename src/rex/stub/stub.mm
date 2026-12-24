@@ -40,6 +40,8 @@ void stub_calls(void (*each)(const char* name, unsigned long count, void* ctx), 
 }
 - (void)layout {
     [super layout];
+    if (is_quick_terminal(self.window))
+        return;
     NSRect area = self.bounds;
     Insets d = ui_layout_docks(self, area);
     const Config& c = g_config;
@@ -54,9 +56,15 @@ void stub_calls(void (*each)(const char* name, unsigned long count, void* ctx), 
 bool is_rex_window(NSWindow* w) {
     return w && [w.identifier isEqualToString:@"rexui-host"];
 }
+bool is_quick_terminal(NSWindow* w) {
+    return w && [w.identifier isEqualToString:@"rexui-quick"];
+}
+bool is_styled_window(NSWindow* w) {
+    return is_rex_window(w) || is_quick_terminal(w);
+}
 
 NSView* chrome_of(NSWindow* w) {
-    if (!is_rex_window(w))
+    if (!is_rex_window(w) && !is_quick_terminal(w))
         return nil;
     for (NSView* v in w.contentView.subviews)
         if ([v isKindOfClass:RXHostChrome.class])
@@ -75,6 +83,8 @@ void chrome_relayout(void) {
 }
 
 void chrome_glide_panes(double, const double*) {
+}
+void chrome_dock_slides(void) {
 }
 void tabs_rex_event(bool) {
 }
@@ -117,8 +127,29 @@ void icon_set(NSString*) {
 bool pane_target_aim(NSPoint) {
     return false;
 }
-NSDictionary* pane_target_end(void) {
-    return nil;
+NSDictionary* g_stub_target;
+NSDictionary* pane_target_end(bool) {
+    return g_stub_target;
+}
+NSRect pane_rect_now(NSString*) {
+    return NSZeroRect;
+}
+void pane_split_made(NSString*, NSString*) {
+}
+void motion_arrival(NSRect, double) {
+}
+NSRect g_stub_arrived;
+NSRect motion_arrived(void) {
+    return g_stub_arrived;
+}
+void motion_arrival_done(void) {
+}
+bool room_settled(void) {
+    return true;
+}
+bool g_stub_file_shown;
+bool panes_file_shown(NSString*, NSString*) {
+    return g_stub_file_shown;
 }
 NSDictionary<NSString*, NSString*>* menu_shortcuts(void) {
     return @{};
@@ -142,8 +173,13 @@ NSData* rex_cli(NSArray<NSString*>* args, NSString** error) {
         *error = @"no Rex in the harness";
     return nil;
 }
-void rex_run(NSString*, NSDictionary*) {
+static NSString* g_last_run;
+NSString* stub_last_run(void) {
+    return g_last_run;
+}
+void rex_run(NSString* action, NSDictionary*) {
     NOTE();
+    g_last_run = action;
 }
 void rex_close_tab(int) {
     NOTE();
@@ -185,12 +221,18 @@ bool panes_file_full_in(NSWindow*) {
 bool panes_rex_key(NSEvent*) {
     return false;
 }
+bool panes_app_keeps(NSEvent*) {
+    return false;
+}
 bool panes_ui_over(void) {
     return false;
 }
 void use_cursor(NSCursor* c) {
     if (NSCursor.currentCursor != c)
         [c set];
+}
+bool cursor_blank(NSCursor*) {
+    return false;
 }
 void panes_drawers_changed(bool) {
 }
@@ -213,6 +255,8 @@ NSDictionary* panes_last_block(void) {
 void panes_attach_soon(void) {
 }
 void panes_keys_changed(void) {
+}
+void keys_trace(NSString*) {
 }
 NSString* panes_block_of_doc(id) {
     return nil;
@@ -257,8 +301,15 @@ long rex_tab_count(void) {
 int rex_terminal_state(const void*) {
     return 0;
 }
-void* rex_all_panes(const void*) {
-    return NULL;
+NSDictionary* g_host_panes;
+void* rex_all_panes(const void* content) {
+    if (!g_host_panes)
+        return NULL;
+    NSMutableDictionary* in = [NSMutableDictionary dictionary];
+    for (NSString* b in g_host_panes)
+        if ([g_host_panes[b][@"view"] isDescendantOf:(__bridge NSView*)content])
+            in[b] = g_host_panes[b];
+    return (void*)CFBridgingRetain(in);
 }
 bool rex_floating_pane(const void*, const char*, const void**, const void**) {
     return false;
@@ -304,6 +355,9 @@ void* rex_keymap(void) {
     return NULL;
 }
 void* rex_hosts(void) {
+    return NULL;
+}
+void* rex_panes(const void*) {
     return NULL;
 }
 void* rex_themes(void) {

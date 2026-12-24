@@ -104,6 +104,12 @@ Column {
         if (!tabBlocks || tabBlocks.includes(a.block)) return "";
         return a.current ? "other tab" : "other session";
     }
+    function paneKey(way, none) {
+        const k = keys.list.find((x) => x.title === "pane.focus." + way && /\+[a-z]$/.test(x.key));
+        return k ? k.key.slice(-1) : none;
+    }
+    property string askDown: paneKey("down", "t")
+    property string askUp: paneKey("up", "n")
     property var targets: debug.agents.map((a) => ({ key: a.key, kind: a.kind, agent: a.agent,
                                                      label: a.title ? a.title.replace(/^[^A-Za-z0-9]+/, "") : a.agent,
                                                      detail: a.agent + " · " + (a.kind === "session" ? "live session" : a.sessionLabel || "pane") + (a.cwd ? " · " + short(a.cwd) : ""),
@@ -652,7 +658,7 @@ Column {
                         TextField { id: askField; font.family: uiFont; grow: 1; text: request; font.size: 14; color: ink
                             arrows: true
                             onArrow: stepTarget(direction === "down" ? 1 : -1)
-                            onKeyPressed: { if (mods.indexOf("ctrl") >= 0 && (key === "t" || key === "n")) { stepTarget(key === "t" ? 1 : -1); return true; } return false; }
+                            onKeyPressed: { if (mods.indexOf("ctrl") >= 0 && (key === askDown || key === askUp)) { stepTarget(key === askDown ? 1 : -1); return true; } return false; }
                             onTextChanged: request = text
                             onAccepted: ask(true)
                             onCancelled: askWin.open = false }

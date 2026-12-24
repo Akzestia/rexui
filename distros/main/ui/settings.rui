@@ -201,6 +201,7 @@ Dock {
                             model: modelData.search ? (core.query ? core.found(core.query) : []) : (ready || index === core.section ? modelData.rows : [])
                             delegate: Rectangle {
                                 property var r: modelData
+                                property bool keyRecording: false
                                 radius: 16; padding: r.k === "heading" || r.k === "note" ? 0 : 14
                                 horizontalPadding: r.k === "heading" || r.k === "note" ? 6 : 16; verticalPadding: r.k === "heading" ? 4 : (r.k === "note" ? 0 : 14)
                                 color: r.k === "heading" || r.k === "note" ? "transparent" : container
@@ -248,6 +249,27 @@ Dock {
                                                     visible: r.key === "background-gif"
                                                     Icon { name: "folder"; font.size: 12; color: inkDim }
                                                     Button { onClicked: gifFile.open() }
+                                                }
+                                            }
+                                        }
+                                        Row {
+                                            visible: r.k === "key"; spacing: 6
+                                            Stack {
+                                                visible: r.k === "key" && !keyRecording && core.keyShown(r) !== ""
+                                                Rectangle {
+                                                    radius: 7; color: containerHighest; horizontalPadding: 8; verticalPadding: 4
+                                                    Row { spacing: 6; Text { text: r.k === "key" ? core.keyShown(r) : ""; font.size: 12; font.mono: true; color: primary }; Icon { name: "xmark"; font.size: 9; color: outline } }
+                                                }
+                                                Button { onClicked: core.setv(r, r.none ?? "") }
+                                            }
+                                            Stack {
+                                                Rectangle {
+                                                    width: 130; radius: 8; color: keyRecording ? primaryContainer : containerHigh; horizontalPadding: 8; verticalPadding: 4
+                                                    Text { text: keyRecording ? qsTr("Press keys…") : (r.k === "key" && core.keyShown(r) ? qsTr("Change") : qsTr("+ key")); font.size: 12; font.mono: true; color: keyRecording ? onPrimaryContainer : inkDim }
+                                                }
+                                                Button {
+                                                    onClicked: { keyRecording = !keyRecording; recordKey(keyRecording); }
+                                                    onKeyRecorded: { keyRecording = false; if (key) core.setv(r, key); }
                                                 }
                                             }
                                         }

@@ -151,12 +151,24 @@ static std::u16string_view lower_utf16(NSString* s, unichar* buf, NSUInteger cap
     return {(const char16_t*)buf, n};
 }
 
+static bool fn_held(NSEvent* e) {
+    if (!(e.modifierFlags & NSEventModifierFlagFunction))
+        return false;
+    if (e.type != NSEventTypeKeyDown && e.type != NSEventTypeKeyUp)
+        return false;
+    NSString* c = e.charactersIgnoringModifiers;
+    if (!c.length)
+        return false;
+    unichar u = [c characterAtIndex:0];
+    return u < 0xF700 || u > 0xF8FF;
+}
+
 uint8_t key_mods(NSEvent* e) {
     NSEventModifierFlags m = e.modifierFlags;
     return (m & NSEventModifierFlagCommand ? rx::keys::k_cmd : 0)
         | (m & NSEventModifierFlagControl ? rx::keys::k_ctrl : 0)
-        | (m & NSEventModifierFlagOption ? rx::keys::k_alt : 0)
-        | (m & NSEventModifierFlagShift ? rx::keys::k_shift : 0);
+        | (m & NSEventModifierFlagOption ? rx::keys::k_alt : 0) | (m & NSEventModifierFlagShift ? rx::keys::k_shift : 0)
+        | (fn_held(e) ? rx::keys::k_fn : 0);
 }
 
 std::expected<rx::keys::Chord, rx::keys::Error> key_parse(NSString* spec) {
@@ -165,7 +177,7 @@ std::expected<rx::keys::Chord, rx::keys::Error> key_parse(NSString* spec) {
 }
 
 bool chord_matches(const rx::keys::Chord& c, NSEvent* e) {
-    if ((c.mods & 15) != key_mods(e))
+    if ((c.mods & rx::keys::k_mods) != key_mods(e))
         return false;
     if (c.code != rx::keys::k_by_chars)
         return e.keyCode == c.code;
@@ -201,22 +213,32 @@ void keys_dirty(void) {
     });
 }
 
-static void add_key(NSString* spec, rx::keys::Kind kind, uint32_t order, id ref) {
+static NSMutableArray<NSArray*>* g_key_labels;
+static void add_key(NSString* spec, rx::keys::Kind kind, uint32_t order, id ref, NSString* label) {
     if (!spec.length)
         return;
     unichar buf[256];
-    if (g_key_table.add(lower_utf16(spec, buf, 256), {kind, order, (__bridge const void*)ref}))
+    if (g_key_table.add(lower_utf16(spec, buf, 256), {kind, order, (__bridge const void*)ref})) {
         [g_key_refs addObject:ref];
+        if (label)
+            [g_key_labels addObject:@[spec, label]];
+    }
 }
+static void keys_overlaps(void);
 
 static void rebuild_keys(void) {
     RX_INTERVAL(key, "rebuild");
     using rx::keys::Kind;
     g_key_table.clear();
     g_key_refs = [NSMutableArray array];
+    g_key_labels = [NSMutableArray array];
     uint32_t i = 0;
     for (RXNode* n in all_drawers())
-        add_key(str(n, P::key, @""), Kind::drawer, i++, n);
+        add_key(str(n, P::key, @""), Kind::drawer, i++, n,
+                [NSString stringWithFormat:@"%@'s Drawer%@", n.doc.path.lastPathComponent,
+                                           str(n, P::keyTitle, @"").length
+                                               ? [NSString stringWithFormat:@" (%@)", str(n, P::keyTitle, @"")]
+                                               : @""]);
     i = 0;
     for (RXDoc* doc in g_docs) {
         if (!doc.ctx)
@@ -228,21 +250,236 @@ static void rebuild_keys(void) {
         [cuts sortUsingComparator:^NSComparisonResult(RXNode* a, RXNode* b) {
             return a.uid < b.uid ? NSOrderedAscending : a.uid > b.uid ? NSOrderedDescending : NSOrderedSame;
         }];
-        for (RXNode* n in cuts)
-            add_key(str(n, P::key, @""), Kind::shortcut, i++, n);
+        for (RXNode* n in cuts) {
+            NSString* t = str(n, P::keyTitle, @"");
+            add_key(str(n, P::key, @""), Kind::shortcut, i++, n,
+                    !flag(n, P::enabled, true)
+                        ? nil
+                        : [NSString stringWithFormat:t.length ? @"%@'s Shortcut (%@)" : @"%@'s Shortcut",
+                                                     doc.path.lastPathComponent, t]);
+        }
     }
     i = 0;
     for (RXDoc* doc in g_docs) {
         if (!doc.ctx || !doc.root)
             continue;
-        add_key(str(doc.root, P::barKey, @""), Kind::bar, i, doc);
-        add_key(str(doc.root, P::searchKey, @""), Kind::search, i, doc);
-        add_key(str(doc.root, P::groupKey, @""), Kind::group, i, doc);
-        add_key(str(doc.root, P::key, @""), Kind::dock, i, doc);
+        NSString* file = doc.path.lastPathComponent;
+        add_key(str(doc.root, P::barKey, @""), Kind::bar, i, doc, [file stringByAppendingString:@"'s barKey"]);
+        add_key(str(doc.root, P::searchKey, @""), Kind::search, i, doc, [file stringByAppendingString:@"'s searchKey"]);
+        add_key(str(doc.root, P::groupKey, @""), Kind::group, i, doc, [file stringByAppendingString:@"'s groupKey"]);
+        add_key(str(doc.root, P::key, @""), Kind::dock, i, doc, [file stringByAppendingString:@"'s key"]);
         i++;
     }
     g_key_table.seal();
     g_keys_dirty = false;
+    keys_overlaps();
+}
+
+bool debug_key_bound(NSEvent* e);
+bool ui_key_ours(NSEvent* e) {
+    if (e.type != NSEventTypeKeyDown || !g_docs)
+        return false;
+    if (g_keys_dirty)
+        rebuild_keys();
+    const uint8_t mods = key_mods(e);
+    unichar cbuf[rx::keys::k_max_chars];
+    std::u16string_view chars;
+    if (g_key_table.wants_chars(mods))
+        chars = lower_utf16(e.charactersIgnoringModifiers, cbuf, rx::keys::k_max_chars);
+    rx::keys::Target found[1];
+    return g_key_table.find(e.keyCode, mods, chars, found, 1) > 0 || debug_key_bound(e);
+}
+
+static bool same_chord(const rx::keys::Chord& a, const rx::keys::Chord& b) {
+    return a.mods == b.mods && a.code == b.code && (a.code != rx::keys::k_by_chars || a.key() == b.key());
+}
+
+struct FocusKey {
+    const char *action, *rex;
+    unichar arrow;
+    uint16_t code;
+};
+static const FocusKey k_focus_keys[] = {
+    {"pane.focus.left", "cmd+alt+left", NSLeftArrowFunctionKey, 123},
+    {"pane.focus.down", "cmd+alt+down", NSDownArrowFunctionKey, 125},
+    {"pane.focus.up", "cmd+alt+up", NSUpArrowFunctionKey, 126},
+    {"pane.focus.right", "cmd+alt+right", NSRightArrowFunctionKey, 124},
+};
+struct BaseKey {
+    rx::keys::Chord chord;
+    NSString *spec, *action, *source;
+    NSDictionary* args;
+};
+static NSMutableArray<NSString*>* g_base_errors;
+
+static const std::vector<BaseKey>& base_keys(void) {
+    static std::vector<BaseKey> all;
+    static NSArray* of;
+    if (of == g_config.keymap && of)
+        return all;
+    of = g_config.keymap;
+    all.clear();
+    g_base_errors = [NSMutableArray array];
+    for (NSDictionary* k in of) {
+        auto c = key_parse(k[@"key"]);
+        NSString* last = [[k[@"key"] lowercaseString] componentsSeparatedByString:@"+"].lastObject;
+        bool fn = last.length > 1 && [last hasPrefix:@"f"] && [last substringFromIndex:1].intValue > 0;
+        if (!c)
+            [g_base_errors addObject:[NSString stringWithFormat:@"%@: %@ isn't a key", k[@"source"], k[@"key"]]];
+        else if (!fn && !(c->mods & (rx::keys::k_cmd | rx::keys::k_ctrl | rx::keys::k_alt)))
+            [g_base_errors
+                addObject:[NSString stringWithFormat:@"%@: %@ would take a key that types: it needs cmd, ctrl or alt",
+                                                     k[@"source"], k[@"key"]]];
+        else
+            all.push_back({*c, k[@"key"], k[@"action"], k[@"source"], k[@"args"]});
+    }
+    return all;
+}
+
+static NSString* user_action(const rx::keys::Chord& c) {
+    for (NSDictionary* b in panes_rex_bindings()) {
+        if ([b[@"mode"] isKindOfClass:NSString.class] && [b[@"mode"] length])
+            continue;
+        for (NSString* k in b[@"keys"])
+            if ([k isKindOfClass:NSString.class])
+                if (auto u = key_parse(k); u && same_chord(c, *u))
+                    return b[@"action"] ?: @"?";
+    }
+    return nil;
+}
+
+NSEvent* keymap_event(NSEvent* e) {
+    if (e.type != NSEventTypeKeyDown || g_recording)
+        return e;
+    const BaseKey* k = nullptr;
+    for (const BaseKey& b : base_keys())
+        if (chord_matches(b.chord, e)) {
+            k = &b;
+            break;
+        }
+    if (!k)
+        return e;
+    NSWindow* w = e.window;
+    if ((!is_rex_window(w) && !is_quick_terminal(w)) || ui_key_ours(e) || user_action(k->chord) || panes_app_keeps(e))
+        return e;
+    for (const FocusKey& f : k_focus_keys) {
+        if (k->args.count || ![k->action isEqualToString:@(f.action)])
+            continue;
+        auto rex = key_parse(@(f.rex));
+        NSString* moved = rex ? user_action(*rex) : nil;
+        if (moved && ![moved isEqualToString:k->action])
+            break;
+        NSString* arrow = [NSString stringWithCharacters:&f.arrow length:1];
+        return [NSEvent keyEventWithType:NSEventTypeKeyDown
+                                      location:e.locationInWindow
+                                 modifierFlags:NSEventModifierFlagCommand | NSEventModifierFlagOption
+                                 | NSEventModifierFlagFunction | NSEventModifierFlagNumericPad
+                                     timestamp:e.timestamp
+                                  windowNumber:e.windowNumber
+                                       context:nil
+                                    characters:arrow
+                   charactersIgnoringModifiers:arrow
+                                     isARepeat:e.isARepeat
+                                       keyCode:f.code]
+            ?: e;
+    }
+    static NSArray<NSString*>* goes_on = @[@"resize", @"scroll", @"next", @"previous"];
+    bool again = !e.isARepeat;
+    for (NSString* g in goes_on)
+        again |= [k->action containsString:g];
+    if (again)
+        rex_run(k->action, k->args);
+    return nil;
+}
+
+NSArray<NSDictionary*>* keys_conflicts(void) {
+    struct Owner {
+        rx::keys::Chord chord;
+        NSString *spec, *what, *file, *action;
+        int rank;
+    };
+    std::vector<Owner> all;
+    auto add = [&](NSString* spec, NSString* what, NSString* file, NSString* action, int rank) {
+        auto c = spec.length ? key_parse(spec) : std::unexpected(rx::keys::Error::empty);
+        if (c)
+            all.push_back({*c, spec, what, file, action, rank});
+    };
+    add(g_config.quit_key, @"quit_key", nil, nil, 0);
+    debug_key_specs(^(NSString* option, NSString* spec) {
+        add(spec, option, nil, nil, 1);
+    });
+    for (NSArray* k in g_key_labels) {
+        NSString* what = k[1];
+        add(k[0], what, [what componentsSeparatedByString:@"'s "].firstObject, nil, 2);
+    }
+    add(g_config.pane_fullscreen_key, @"pane_fullscreen_key", nil, nil, 3);
+    for (NSDictionary* b in panes_rex_bindings()) {
+        if ([b[@"mode"] isKindOfClass:NSString.class] && [b[@"mode"] length])
+            continue;
+        NSArray* ks = [b[@"keys"] isKindOfClass:NSArray.class] ? b[@"keys"] : @[];
+        NSString* action = [b[@"action"] isKindOfClass:NSString.class] ? b[@"action"] : @"?";
+        NSString* source =
+            [b[@"source"] isKindOfClass:NSString.class] && [b[@"source"] length] ? b[@"source"] : @"init.lua";
+        for (NSString* k in ks)
+            if ([k isKindOfClass:NSString.class])
+                add(k, [NSString stringWithFormat:@"%@ (%@)", action, source], nil, action, 4);
+    }
+    for (const BaseKey& k : base_keys())
+        add(k.spec, [NSString stringWithFormat:@"%@ (%@)", k.action, k.source], g_config.keyboard_layout, k.action, 5);
+    NSMutableArray* out = [NSMutableArray array];
+    for (NSString* e in [g_config.keymap_errors ?: @[] arrayByAddingObjectsFromArray:g_base_errors ?: @[]])
+        [out addObject:@{
+            @"key": @"",
+            @"file": g_config.keyboard_layout,
+            @"text": [@"keyboard_layout: " stringByAppendingString:e]
+        }];
+    std::vector<bool> done(all.size());
+    for (size_t i = 0; i < all.size(); i++) {
+        if (done[i])
+            continue;
+        NSMutableOrderedSet<NSString*>* lose = [NSMutableOrderedSet orderedSet];
+        for (size_t j = i + 1; j < all.size(); j++) {
+            if (!same_chord(all[i].chord, all[j].chord))
+                continue;
+            done[j] = true;
+            if (all[i].rank == 4 && all[j].rank == 5)
+                continue;
+            if (all[i].action && [all[j].action isEqualToString:all[i].action])
+                continue;
+            if (![all[j].what isEqualToString:all[i].what])
+                [lose addObject:all[j].what];
+        }
+        if (!lose.count)
+            continue;
+        NSString* losers = [lose.array componentsJoinedByString:@", "];
+        NSString* text = all[i].rank == 4
+            ? [NSString stringWithFormat:@"%@ is bound more than once: %@, %@", all[i].spec, all[i].what, losers]
+            : [NSString stringWithFormat:@"%@ is bound more than once: %@ has it, never %@", all[i].spec, all[i].what,
+                                         losers];
+        [out addObject:@{@"key": all[i].spec, @"file": all[i].file ?: @"", @"text": text}];
+    }
+    return out;
+}
+
+static void keys_overlaps(void) {
+    static bool due;
+    if (due)
+        return;
+    due = true;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        due = false;
+        static NSSet<NSString*>* said;
+        NSMutableSet<NSString*>* now = [NSMutableSet set];
+        for (NSDictionary* c in keys_conflicts()) {
+            NSString* text = [@"keys: " stringByAppendingString:c[@"text"]];
+            [now addObject:text];
+            if ([said containsObject:text])
+                continue;
+            rexui_log_file([@"warning: " stringByAppendingString:text]);
+            debug_console_add([c[@"file"] length] ? c[@"file"] : @"keys", @"warn", text);
+        }
+        said = now;
+    });
 }
 
 static bool table_key(NSEvent* e) {
@@ -259,6 +496,8 @@ static bool table_key(NSEvent* e) {
     size_t n = MIN(g_key_table.find(e.keyCode, mods, chars, found, 32), (size_t)32);
     for (size_t i = 0; i < n; i++) {
         const rx::keys::Target& t = found[i];
+        if (e.ARepeat && t.kind != Kind::shortcut)
+            return true;
         switch (t.kind) {
         case Kind::drawer: {
             RXNode* d = (__bridge RXNode*)t.ref;
@@ -581,12 +820,16 @@ static void emit_all(NSString* signal, NSArray* args, bool (^which)(RXDoc*)) {
 }
 
 extern "C" void rex_focus_edge(void) {
-    NSString* key = g_last_key ? key_spec(g_last_key) : nil;
+    NSEvent* last = g_last_key;
     dispatch_async(dispatch_get_main_queue(), ^{
         NSString* dir = @"";
         for (NSDictionary* k in all_keys())
-            if ([k[@"key"] isEqualToString:key] && [k[@"title"] hasPrefix:@"pane.focus."])
-                dir = [k[@"title"] substringFromIndex:11];
+            if ([k[@"title"] hasPrefix:@"pane.focus."])
+                if (auto c = key_parse(k[@"key"]); c && last && chord_matches(*c, last))
+                    dir = [k[@"title"] substringFromIndex:11];
+        for (const FocusKey& k : k_focus_keys)
+            if (auto c = key_parse(@(k.rex)); !dir.length && c && last && chord_matches(*c, last))
+                dir = [@(k.action) substringFromIndex:11];
         rexui_log_file([@"keys: pane focus at the edge, " stringByAppendingString:dir.length ? dir : @"?"]);
         emit_all(@"focusEdge", @[dir], nil);
     });
@@ -615,7 +858,7 @@ static NSString* g_link_block;
 static double g_link_until;
 
 static NSString* block_under(NSEvent* e, NSView** surface_out) {
-    static Class cls = NSClassFromString(RXNS(RXN_165)) ?: NSClassFromString(RXNS(RXN_164));
+    static Class cls = NSClassFromString(RXNS(RXN_171)) ?: NSClassFromString(RXNS(RXN_170));
     NSWindow* w = e.window;
     if (!cls || !w || !is_rex_window(w))
         return nil;
@@ -776,7 +1019,7 @@ static BOOL hook_drop(NSView* self, SEL sel, id<NSDraggingInfo> info) {
 }
 
 void links_init(void) {
-    static Class surface = NSClassFromString(RXNS(RXN_165)) ?: NSClassFromString(RXNS(RXN_164));
+    static Class surface = NSClassFromString(RXNS(RXN_171)) ?: NSClassFromString(RXNS(RXN_170));
     if (surface && [surface instancesRespondToSelector:@selector(paste:)])
         swizzle(surface, @selector(paste:), (IMP)hook_paste, (IMP*)&orig_paste);
     if (surface && [surface instancesRespondToSelector:@selector(performDragOperation:)])
@@ -929,6 +1172,26 @@ static NSArray<NSDictionary*>* all_keys(void) {
             }];
         }
     }
+    for (const BaseKey& k : base_keys()) {
+        bool taken = user_action(k.chord) != nil;
+        for (NSArray* l in taken ? nil : g_key_labels)
+            if (auto o = key_parse(l[0]); o && same_chord(*o, k.chord))
+                taken = true;
+        if (taken)
+            continue;
+        NSString* g = [k.action hasPrefix:@"pane."] ? @"Panes"
+            : [k.action hasPrefix:@"client.tab."]   ? @"Tabs"
+            : [k.action hasPrefix:@"session."]      ? @"Sessions"
+                                                    : @"Rex";
+        [out addObject:@{
+            @"key": k.spec,
+            @"title": k.action,
+            @"kind": @"binding",
+            @"group": g,
+            @"from": @"rexui",
+            @"source": k.source
+        }];
+    }
     menu_keys(NSApp.mainMenu, nil, out);
     return out;
 }
@@ -938,7 +1201,7 @@ void set_keys(RXDoc* doc) {
     static double at;
     if (!cached || CACurrentMediaTime() - at > 0.1)
         cached = all_keys(), at = CACurrentMediaTime();
-    doc_call(doc, @"setKeys", @[@{@"list": cached}]);
+    doc_call(doc, @"setKeys", @[@{@"list": cached, @"layouts": g_config.keyboard_layouts ?: @[]}]);
 }
 
 void ui_keys_changed(void) {
@@ -950,6 +1213,7 @@ void ui_keys_changed(void) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         due = false;
         keymap_scan();
+        keys_overlaps();
         tabs_keys_changed();
         panes_keys_changed();
         for (RXDoc* doc in [g_docs copy]) {

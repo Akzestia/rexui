@@ -69,7 +69,7 @@ Dock {
     onGameInChanged: if (gameIn) { launchMark(null); gameAt = null; }
     Process {
         id: game; restart: false
-        command: gameAt ? ["endfield-game", gameAt.block, gameAt.session, conf.values["endfield-game-keys"] || "qwerty"] : []
+        command: gameAt ? ["endfield-game", gameAt.block, gameAt.session, conf.values["endfield-game-keys"] || "dvorak"] : []
         onMessage: {
             if (!message) return;
             if (message.phase) { gamePhase = message.phase; launchMark(message.phase); }
@@ -233,7 +233,7 @@ Dock {
     ]
     property var wedgeSquad: [
         { t: qsTr("Squad"), i: "person.3.fill", k: "cmd+j", a: "squad" },
-        { t: qsTr("Missions"), i: "flag.fill", k: "cmd+shift+j", a: "missions" },
+        { t: qsTr("Missions"), i: "flag.fill", k: conf.values["endfield-missions-key"] || "cmd+shift+j", a: "missions" },
         { t: qsTr("AIC"), i: "gearshape.2.fill", k: "cmd+shift+i", a: "aic" },
     ]
     property var wedgeSystem: [

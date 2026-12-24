@@ -154,7 +154,8 @@ void restore_shadows(void) {
 }
 
 void mark_dirty(CALayer* layer) {
-    if (layer && g_dirty && [NSThread isMainThread] && ![g_dirty containsObject:layer] && !ours(layer)) {
+    if (layer && g_dirty && [NSThread isMainThread] && ![g_dirty containsObject:layer] && layer.modelLayer == layer
+        && !ours(layer)) {
         [g_dirty addObject:layer];
         arm_commit();
     }
@@ -180,7 +181,7 @@ static NSWindow* layer_window(CALayer* layer) {
 }
 
 static bool is_terminal_layer(CALayer* layer) {
-    static Class cls = NSClassFromString(RXNS(RXN_190));
+    static Class cls = NSClassFromString(RXNS(RXN_199));
     return cls && [layer isKindOfClass:cls];
 }
 
@@ -191,7 +192,7 @@ static bool is_window_frame_layer(CALayer* layer) {
 
 static CALayer* pane_layer_of(CALayer* layer) {
     static NSMapTable<Class, NSNumber*>* seen = [NSMapTable strongToStrongObjectsMapTable];
-    static NSString* pane = RXNS(RXN_193);
+    static NSString* pane = RXNS(RXN_202);
     for (CALayer* l = layer.superlayer; l; l = l.superlayer) {
         id d = l.delegate;
         if (![d isKindOfClass:NSView.class])
@@ -258,6 +259,20 @@ void restore_backgrounds(void) {
     [g_backgrounds removeAllObjects];
     [g_saved_bg removeAllObjects];
     [g_saved_fill removeAllObjects];
+}
+
+static void restore_backgrounds_of(NSWindow* w) {
+    for (CALayer* layer in g_backgrounds.allObjects) {
+        if (layer_window(layer) != w)
+            continue;
+        if (id bg = [g_saved_bg objectForKey:layer])
+            orig_set_background(layer, @selector(setBackgroundColor:), unsaved(bg));
+        if (id fill = [g_saved_fill objectForKey:layer])
+            orig_set_fill((CAShapeLayer*)layer, @selector(setFillColor:), unsaved(fill));
+        [g_backgrounds removeObject:layer];
+        [g_saved_bg removeObjectForKey:layer];
+        [g_saved_fill removeObjectForKey:layer];
+    }
 }
 
 static NSWindow* window_of(CALayer* layer, CALayer** root) {
@@ -336,7 +351,7 @@ void process_dirty(bool watched) {
             watch(layer);
             continue;
         }
-        if (!is_rex_window(w))
+        if (!is_styled_window(w))
             continue;
         if (layer.opaque)
             orig_set_opaque(layer, @selector(setOpaque:), NO);
@@ -429,6 +444,7 @@ static void walk_layer(CALayer* layer, CALayer* root, CGSize win, int depth) {
     }
 }
 
+static bool g_walk_styled = true;
 static void walk_view(NSView* view, CALayer* root, CGSize win, int depth) {
     if (g_dump) {
         [g_dump appendFormat:@"%*s%@ opaque=%d frame=%@ flipped=%d autoresize=%lu constraints=%lu%@%@\n", depth * 2, "",
@@ -443,10 +459,10 @@ static void walk_view(NSView* view, CALayer* root, CGSize win, int depth) {
                 dump_tabs(sub, depth + 1);
         return;
     }
-    if (g_dump && [NSStringFromClass([view class]) hasSuffix:RXNS(RXN_184)])
+    if (g_dump && [NSStringFromClass([view class]) hasSuffix:RXNS(RXN_193)])
         dump_tabs(view, depth + 1);
     if (backdrop_class() && [view isKindOfClass:backdrop_class()]) {
-        BOOL hide = transparent() || wants_hidden(view);
+        BOOL hide = (transparent() && g_walk_styled) || wants_hidden(view);
         if (view.hidden != hide)
             orig_backdrop_set_hidden(view, @selector(setHidden:), hide);
         return;
@@ -467,7 +483,7 @@ static void walk_view(NSView* view, CALayer* root, CGSize win, int depth) {
     }
     if (term_scroll_class() && [view isKindOfClass:term_scroll_class()])
         apply_scroller((NSScrollView*)view);
-    if (transparent() && view.layer)
+    if (transparent() && g_walk_styled && view.layer)
         walk_layer(view.layer, root, win, depth + 1);
     for (NSView* sub in view.subviews)
         walk_view(sub, root, win, depth + 1);
@@ -475,25 +491,61 @@ static void walk_view(NSView* view, CALayer* root, CGSize win, int depth) {
 
 static char k_we_hid_button;
 
+static void traffic_lights(NSWindow* w, bool hide) {
+    for (NSWindowButton b : {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton}) {
+        NSButton* button = [w standardWindowButton:b];
+        if (!button)
+            continue;
+        if (hide && !button.hidden) {
+            button.hidden = YES;
+            objc_setAssociatedObject(button, &k_we_hid_button, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        } else if (!hide && button.hidden && objc_getAssociatedObject(button, &k_we_hid_button)) {
+            button.hidden = NO;
+            objc_setAssociatedObject(button, &k_we_hid_button, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+}
+
+static char k_qt_styled;
+static void apply_quick_terminal(NSWindow* w) {
+    pane_clear_sync(w);
+    bool styled = is_styled_window(w), was = [objc_getAssociatedObject(w, &k_qt_styled) boolValue];
+    if (styled != was)
+        pane_styles_wake();
+    if (!styled && !was)
+        return;
+
+    objc_setAssociatedObject(w, &k_qt_styled, styled ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (g_dump)
+        [g_dump
+            appendFormat:@"=== %@ (quick terminal%@)\n", NSStringFromClass([w class]), styled ? @"" : @", put back"];
+    tint_window(w, styled);
+    traffic_lights(w, styled && !g_config.traffic_lights);
+
+    if (!styled)
+        restore_backgrounds_of(w);
+
+    NSView* frame = w.contentView.superview ?: w.contentView;
+    g_walk_styled = styled;
+
+    if (frame.layer)
+        walk_view(frame, frame.layer, frame.bounds.size, 0);
+    g_walk_styled = true;
+}
+
 void apply_all(void) {
+    window_border_sync();
+    quick_terminal_corners_sync();
     for (NSWindow* w in NSApp.windows) {
+        if (is_quick_terminal(w))
+            apply_quick_terminal(w);
         if (!is_rex_window(w))
             continue;
         if (g_dump)
             [g_dump appendFormat:@"=== %@ \"%@\"\n", NSStringFromClass([w class]), w.title];
-        tint_window(w);
-        for (NSWindowButton b : {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton}) {
-            NSButton* button = [w standardWindowButton:b];
-            if (!button)
-                continue;
-            if (!g_config.traffic_lights && !button.hidden) {
-                button.hidden = YES;
-                objc_setAssociatedObject(button, &k_we_hid_button, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            } else if (g_config.traffic_lights && button.hidden && objc_getAssociatedObject(button, &k_we_hid_button)) {
-                button.hidden = NO;
-                objc_setAssociatedObject(button, &k_we_hid_button, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            }
-        }
+        tint_window(w, true);
+        pane_clear_sync(w);
+        traffic_lights(w, !g_config.traffic_lights);
         NSView* frame = w.contentView.superview ?: w.contentView;
         bool off = !g_config.traffic_lights && !g_config.tab_bar;
         if (off && w.movable) {

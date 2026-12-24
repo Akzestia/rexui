@@ -446,7 +446,7 @@ void tell_when_still(int gen) {
 }
 
 void pane_lines(NSView* v, NSMutableArray<NSView*>* out) {
-    static NSString* line = RXNS(RXN_183);
+    static NSString* line = RXNS(RXN_192);
     for (NSView* s in v.subviews) {
         if ([NSStringFromClass(s.class) containsString:line])
             [out addObject:s];
@@ -577,4 +577,86 @@ bool pane_resize_event(NSEvent* e) {
         return true;
     }
     return t == NSEventTypeLeftMouseDown || t == NSEventTypeMouseMoved;
+}
+
+namespace {
+struct Held {
+    bool on, released;
+    NSRect to;
+    int gen;
+} g_held;
+NSRect g_fitted;
+bool g_fitted_known;
+}
+
+bool g_area_shared;
+int pane_area_before(NSView* chrome, NSView* content, NSRect shown_in_chrome, NSRect to) {
+    NSRect shown = [chrome convertRect:shown_in_chrome toView:nil], now = [chrome convertRect:to toView:nil];
+    if (!g_config.pane_area_edge || g_state != State::idle || !chrome.window || chrome.inLiveResize) {
+        if (g_held.on)
+            g_held.on = false, edge_crop_cancel();
+        g_fitted_known = false;
+        return 0;
+    }
+    if (!g_fitted_known)
+        g_fitted = shown, g_fitted_known = true;
+    NSRect was = g_fitted;
+    auto ask = [&](bool dry) {
+        return rex_split_edges((__bridge const void*)content, NSMaxY(now) - NSMaxY(was), NSMinY(was) - NSMinY(now),
+                               NSMinX(was) - NSMinX(now), NSMaxX(now) - NSMaxX(was), dry);
+    };
+    auto tell = [&] {
+        g_fitted = now;
+        return !NSEqualRects(was, now) && ask(false);
+    };
+    g_area_shared = false;
+    if (g_held.on) {
+        if (NSEqualRects(g_held.to, to)) {
+            if (!g_held.released)
+                return 2;
+            g_held.on = false;
+            return tell() ? 1 : 0;
+        }
+        g_held.on = false;
+        edge_crop_cancel();
+    }
+    if (NSEqualRects(was, now))
+        return NSEqualRects(shown, now) ? 0 : 3;
+    bool dock = chrome_area_by_dock();
+    if (!dock && !NSEqualRects(shown, now)) {
+        g_fitted = now;
+        return 0;
+    }
+    if (!dock)
+        return tell() ? 1 : 3;
+    if (!ask(true)) {
+        tell();
+        g_area_shared = true;
+        return 0;
+    }
+    bool shrinks = NSMaxY(now) < NSMaxY(was) || NSMinY(now) > NSMinY(was) || NSMinX(now) > NSMinX(was)
+        || NSMaxX(now) < NSMaxX(was);
+    bool grows = NSMaxY(now) > NSMaxY(was) || NSMinY(now) < NSMinY(was) || NSMinX(now) < NSMinX(was)
+        || NSMaxX(now) > NSMaxX(was);
+    bool timed = edge_crop_timing();
+    if (timed && shrinks && !grows && edge_crop(content, was, now, true) > 0) {
+        int gen = ++g_held.gen;
+        g_held.on = true, g_held.released = false, g_held.to = to;
+        __weak NSView* weak = chrome;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(edge_crop_ms() / 1000 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+                           NSView* c = weak;
+                           if (!c || gen != g_held.gen || !g_held.on)
+                               return;
+                           g_held.released = true;
+                           c.needsLayout = YES;
+                           [c layoutSubtreeIfNeeded];
+                       });
+        return 2;
+    }
+    if (!tell())
+        return 0;
+    if (timed && grows)
+        edge_crop(content, was, now, false);
+    return 1;
 }

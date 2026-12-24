@@ -797,8 +797,23 @@ enum Cursor {
     static var rectDecides: (() -> Bool)?
 
     static func setHidden(_ h: Bool) {
+        if PaneLink.debug, h != hidden {
+            rexPaneLine("rexpane: cursor \(h ? "hidden" : "shown") (NSCursor or Core Graphics), last \(last)")
+        }
         hidden = h
         report?(h ? "none" : last)
+    }
+
+    static var said = ""
+    static func describe(_ c: NSCursor, _ name: String) {
+        guard PaneLink.debug else { return }
+        let reps = c.image.representations.map { "\(type(of: $0)) \($0.pixelsWide)x\($0.pixelsHigh)" }.joined(
+            separator: ", ")
+        let line =
+            "\(name): \(type(of: c)) \(Unmanaged.passUnretained(c).toOpaque()), image \(c.image.size) [\(reps)], hotSpot \(c.hotSpot), arrow \(c == NSCursor.arrow)"
+        if line == said { return }
+        said = line
+        rexPaneLine("rexpane: cursor set \(line)\(hidden ? " (while hidden)" : "")")
     }
 
     static func watch(_ f: @escaping (String) -> Void) {
@@ -819,6 +834,7 @@ enum Cursor {
         let block: @convention(block) (NSCursor) -> Void = { c in
             if Cursor.rectDecides?() != true {
                 Cursor.last = Cursor.name(c)
+                Cursor.describe(c, Cursor.last)
                 if !Cursor.hidden { Cursor.report?(Cursor.last) }
             }
             typealias Set = @convention(c) (NSCursor, Selector) -> Void

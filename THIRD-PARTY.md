@@ -21,6 +21,7 @@ Caelestia shell's work in it (below). Each distro has its license in its own fol
 | `distros/main/backends/visualiser/main.swift` (`monstercat()`), `distros/main/ui/Palette.rui` (the schemes) | translated from the Caelestia shell (`caelestia-dots/shell`) and its CLI's schemes (`caelestia-dots/cli`; those come in turn from Catppuccin, Dracula, Gruvbox, Nord and others) | the Caelestia authors | GPL-3.0 | `distros/main/LICENSE` |
 | `distros/main/backends/visualiser/main.swift` (class `Cava`) | a Swift port of cava's `cavacore.c` | Karl Stavestrand | MIT | below |
 | `src/ui/elements/shader_prelude.h` (`rx_hash`, `rx_hash2`) | "Hash without Sine" | David Hoskins | MIT | below |
+| `src/core/term/fit.h`, and the choice of a fallback font in `src/ui/term.mm` | written after Ghostty's rules for fitting a glyph to its cells and for choosing a font | Mitchell Hashimoto, Ghostty contributors | MIT | below |
 | `distros/main/ui/icons/deno.png` | Deno's logo, shown by the Deno dock | Deno Land Inc. | Deno's brand guidelines (deno.com/brand); a trademark, not licensed by rexui | |
 | `distros/endfield/fonts/LICENSES/` | the licenses of the fonts `distros/endfield/fonts/fetch.sh` downloads | their authors | as each says | |
 
@@ -77,6 +78,28 @@ SOFTWARE.
 ### Hash without Sine
 
 Copyright (c)2014 David Hoskins.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+### Ghostty
+
+Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

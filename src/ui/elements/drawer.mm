@@ -139,6 +139,31 @@ static NSRect focused_pane_rect(NSView* chrome) {
 static bool at_pointer(RXNode* n) {
     return [str(n, P::placement, @"edge") isEqualToString:@"pointer"];
 }
+static NSMapTable<RXNode*, NSWindow*>* g_own_window;
+static NSWindow* own_window(RXNode* n) {
+    return g_own_window.count && at_pointer(n) ? [g_own_window objectForKey:n] : nil;
+}
+static NSWindow* window_for(RXNode* n) {
+    return own_window(n) ?: dock_window();
+}
+void drawer_in(RXNode* n, NSWindow* w) {
+    if (!g_own_window)
+        g_own_window = [NSMapTable weakToWeakObjectsMapTable];
+    if (!w)
+        return [g_own_window removeObjectForKey:n];
+    [g_own_window setObject:w forKey:n];
+    ui_pointer_feed(chrome_of(w));
+}
+static void own_window_done(RXNode* n) {
+    if (!own_window(n))
+        return;
+    __weak RXNode* weak = n;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        RXNode* m = weak;
+        if (m && m.progress <= 0.001 && !flag(m, P::open, false))
+            [g_own_window removeObjectForKey:m];
+    });
+}
 static bool at_top(RXNode* n) {
     return [str(n, P::placement, @"edge") isEqualToString:@"top"];
 }
@@ -161,8 +186,10 @@ static RXNode* owner_drawer(RXNode* n) {
 static void focus_opened(RXNode* n) {
     if (!flag(n, P::open, false))
         return;
-    if (RXNode* f = autofocus_field(n))
+    if (RXNode* f = autofocus_field(n)) {
         focus_node(f, false);
+        keys_trace([NSString stringWithFormat:@"%@'s Drawer opened", n.doc.path.lastPathComponent]);
+    }
 }
 
 enum { kLeft = 1, kRight = 2, kTop = 4, kBottom = 8, kMove = 16 };
@@ -223,8 +250,9 @@ static void place_drawer(RXNode* n, NSView* chrome) {
 static void place_one(RXNode* n, NSView* chrome) {
     RXDrawerView* v = (RXDrawerView*)n.host;
     RXDockView* dock = n.doc.root.host;
-    bool on = chrome && dock.superview && !dock.hiddenOrHasHiddenAncestor && host_of(n.parent).window == chrome.window
-        && node_attached(n.parent) && flag(n, P::visible, true);
+    const bool own = own_window(n) != nil;
+    bool on = chrome && dock.superview && !dock.hiddenOrHasHiddenAncestor
+        && (own || host_of(n.parent).window == chrome.window) && node_attached(n.parent) && flag(n, P::visible, true);
     RXRoot* host = [v.superview isKindOfClass:RXRoot.class] ? v.superview : nil;
     if (on) {
         static double looked;
@@ -243,7 +271,7 @@ static void place_one(RXNode* n, NSView* chrome) {
     NSRect a = [chrome convertRect:node_window_rect(n.parent) fromView:nil],
            d = [dock convertRect:dock.bounds toView:chrome];
     bool centre = centred(n);
-    CGFloat floor_y = [str(n.doc.root, P::side, @"right") hasPrefix:@"top"] ? NSMaxY(d) : 0;
+    CGFloat floor_y = !own && [str(n.doc.root, P::side, @"right") hasPrefix:@"top"] ? NSMaxY(d) : 0;
     NSRect below_dock = NSMakeRect(0, floor_y, chrome.bounds.size.width, MAX(0, chrome.bounds.size.height - floor_y));
     bool side = beside(n);
     NSString* dock_side = str(n.doc.root, P::side, @"right");
@@ -265,7 +293,7 @@ static void place_one(RXNode* n, NSView* chrome) {
         n.resize = nil;
         double ms = num(n, P::animation, 500);
         const bool sliding = n.slide_layers != nil;
-        bool glide = n.box_now.width > 0 && p >= 0.999 && !sliding && !v.hidden && ms > 0 && !n.drag_mode;
+        bool glide = n.box_now.width > 0 && p >= 0.999 && !sliding && !v.hidden && ms > 0 && !n.drag_mode && !own;
         n.box_from = n.box_now;
         n.box_to = want;
         if (glide) {
@@ -274,7 +302,7 @@ static void place_one(RXNode* n, NSView* chrome) {
                 chrome, ms,
                 ^(double e) {
                     RXNode* n2 = weak;
-                    NSWindow* w = dock_window();
+                    NSWindow* w = n2 ? window_for(n2) : nil;
                     if (!n2 || !w)
                         return;
                     n2.box_now = NSMakeSize(n2.box_from.width + (n2.box_to.width - n2.box_from.width) * e,
@@ -283,7 +311,7 @@ static void place_one(RXNode* n, NSView* chrome) {
                 },
                 ^{
                     RXNode* n2 = weak;
-                    NSWindow* w = dock_window();
+                    NSWindow* w = n2 ? window_for(n2) : nil;
                     if (!n2)
                         return;
                     n2.resize = nil;
@@ -302,7 +330,7 @@ static void place_one(RXNode* n, NSView* chrome) {
         n.box_now = want;
     CGFloat W = MAX(2 * r, round(n.box_now.width)), H = MAX(1, round(n.box_now.height));
     if (centre) {
-        H = MIN(H, MAX(1, below_dock.size.height - 48));
+        H = MIN(H, MAX(1, below_dock.size.height - (own ? 16 : 48)));
         if (sized(n).width > 0)
             H = MIN(n.box_now.height, MAX(1, below_dock.size.height - 16));
         below_dock = chrome.bounds;
@@ -404,7 +432,7 @@ static void place_one(RXNode* n, NSView* chrome) {
                 chrome, ms,
                 ^(double e) {
                     RXNode* n2 = weak;
-                    NSWindow* w = dock_window();
+                    NSWindow* w = n2 ? window_for(n2) : nil;
                     if (!n2 || !w)
                         return;
                     n2.shift_now = n2.shift_from + (n2.shift_to - n2.shift_from) * e;
@@ -412,7 +440,7 @@ static void place_one(RXNode* n, NSView* chrome) {
                 },
                 ^{
                     RXNode* n2 = weak;
-                    NSWindow* w = dock_window();
+                    NSWindow* w = n2 ? window_for(n2) : nil;
                     if (!n2)
                         return;
                     n2.shift_glide = nil;
@@ -639,7 +667,7 @@ static void drawer_drag(RXNode* n, NSEvent* e, int phase) {
 
 void place_drawers(NSView* chrome) {
     for (RXNode* n in all_drawers())
-        place_drawer(n, chrome);
+        place_drawer(n, own_window(n) ? chrome_of(own_window(n)) : chrome);
 }
 
 bool drawers_open(RXDoc* doc) {
@@ -649,14 +677,29 @@ bool drawers_open(RXDoc* doc) {
     return false;
 }
 
+static constexpr double k_body_wait = 0.4;
+static bool body_missing(RXNode* n) {
+    bool loader = false;
+    for (RXNode* c in n.children) {
+        if (is_elem(c, E::Loader))
+            loader = true;
+    }
+    return loader && measure(n, 100000).height <= 2 * pad_y(n) + 0.5;
+}
+
 void layout_drawers(RXDoc* doc) {
     NSWindow* w = dock_window();
     NSView* chrome = w ? chrome_of(w) : nil;
-    if (!chrome)
+    if (!chrome && !g_own_window.count)
         return;
     for (RXNode* n in g_drawers) {
-        if (n.doc == doc)
-            place_drawer(n, chrome);
+        if (n.doc != doc)
+            continue;
+        if (n.body_wait > 0 && !body_missing(n)) {
+            n.body_wait = 0;
+            drawer_slide(n);
+        } else
+            place_drawer(n, own_window(n) ? chrome_of(own_window(n)) : chrome);
     }
 }
 
@@ -768,9 +811,10 @@ static bool ca_drawer_slide(RXNode* n, NSView* chrome, double from, double targe
         m.slide_layers = nil;
         if (target == 0) {
             m.progress = 0;
-            NSWindow* w = dock_window();
+            NSWindow* w = window_for(m);
             if (w)
                 place_drawer(m, chrome_of(w));
+            own_window_done(m);
             if (m.doc.ctx)
                 doc_call(m.doc, @"emit", @[@(m.uid), @"closed", @[]]);
         } else {
@@ -787,7 +831,7 @@ static void ca_slide_resized(RXNode* n) {
     static bool in;
     if (in || !n.slide_layers)
         return;
-    NSWindow* w = dock_window();
+    NSWindow* w = window_for(n);
     NSView* chrome = w ? chrome_of(w) : nil;
     if (!chrome)
         return;
@@ -839,7 +883,7 @@ void drawer_slide(RXNode* n) {
     double from = MIN(1, MAX(0, n.progress));
     if (from <= k_closed && target == 0)
         from = 0;
-    NSWindow* w = dock_window();
+    NSWindow* w = window_for(n);
     NSView* chrome = w ? chrome_of(w) : nil;
     double ms = num(n, P::animation, 500);
     if (target == 0 && num(n, P::closeAnimation, -1) >= 0)
@@ -848,8 +892,25 @@ void drawer_slide(RXNode* n) {
         n.progress = target;
         if (chrome)
             place_drawer(n, chrome);
+        if (target == 0)
+            own_window_done(n);
         return;
     }
+    if (target == 1 && from <= k_closed && n.body_wait <= 0 && body_missing(n)) {
+        const double since = n.body_wait = CACurrentMediaTime();
+        __weak RXNode* weak = n;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(k_body_wait * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+                           RXNode* n2 = weak;
+                           if (!n2 || n2.body_wait != since)
+                               return;
+                           drawer_slide(n2);
+                           n2.body_wait = 0;
+                       });
+        return;
+    }
+    if (target == 0)
+        n.body_wait = 0;
     if (ca_drawer_slide(n, chrome, from, target, ms))
         return;
     __weak RXNode* weak = n;
@@ -857,7 +918,7 @@ void drawer_slide(RXNode* n) {
         chrome, ms,
         ^(double e) {
             RXNode* n2 = weak;
-            NSWindow* w2 = dock_window();
+            NSWindow* w2 = n2 ? window_for(n2) : nil;
             if (!n2 || !w2)
                 return;
             n2.progress = from + (target - from) * e;
@@ -865,6 +926,8 @@ void drawer_slide(RXNode* n) {
         },
         ^{
             RXNode* n2 = weak;
+            if (n2 && target == 0)
+                own_window_done(n2);
             if (n2.doc.natives.count)
                 place_natives(n2.doc);
             if (n2 && n2.doc.ctx)
@@ -1108,6 +1171,14 @@ NSEvent* drawer_pointer(NSEvent* e) {
     return nil;
 }
 
+void drawers_window_gone(NSWindow* w) {
+    if (!g_own_window.count)
+        return;
+    for (RXNode* n in all_drawers())
+        if (own_window(n) == w)
+            drawer_set_open(n, false);
+}
+
 void drawer_click(NSEvent* e) {
     NSWindow* ew = e.window;
     RXLayerHost* owner = nil;
@@ -1135,7 +1206,9 @@ void drawer_click(NSEvent* e) {
     }
     bool tools = debug_pointer_in_devtools(e);
     for (RXNode* n in all_drawers()) {
-        if (!flag(n, P::open, false) || n.host.window != ew)
+        if (!flag(n, P::open, false))
+            continue;
+        if (n.host.window != ew && !(at_pointer(n) && (own_window(n) || is_quick_terminal(ew))))
             continue;
         if (tools && !n.doc.devtools)
             continue;

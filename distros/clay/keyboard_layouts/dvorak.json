@@ -1,0 +1,13 @@
+{
+    "name": "Dvorak",
+    "keys": {
+        "cmd+shift+h": "pane.focus.left",
+        "cmd+shift+t": "pane.focus.down",
+        "cmd+shift+n": "pane.focus.up",
+        "cmd+shift+s": "pane.focus.right"
+    },
+    "options": {
+        "clay_journal_key": "cmd+shift+j",
+        "clay_ask_key": "cmd+shift+k"
+    }
+}

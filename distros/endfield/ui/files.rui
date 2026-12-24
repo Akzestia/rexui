@@ -49,7 +49,7 @@ Dock {
     function caps(s) { return String(s).toUpperCase(); }
     function two(n) { return (n < 10 ? "0" : "") + n; }
 
-    Shortcut { key: "cmd+alt+e"; keyTitle: qsTr("Depot in a pane"); onActivated: rex.openPane("depot", { cwd: true }) }
+    Shortcut { key: "cmd+ctrl+e"; keyTitle: qsTr("Depot in a pane"); onActivated: rex.openPane("depot", { cwd: true }) }
 
     onFilesChanged: browser.filesChanged(path)
     onReveal: browser.reveal(paths)

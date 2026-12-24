@@ -7,6 +7,7 @@ struct Rex {
     let stack: UnsafeRawPointer
     let stackWitnesses: UnsafeMutablePointer<UnsafeRawPointer?>
     let bodySlot: Int
+    let stackName: String
     static let shared: Rex? = RexDeps.on("tabs") ? timed("tabs") { resolve() } : nil
 
     private static func fail(_ what: String) -> Rex? {
@@ -21,15 +22,16 @@ struct Rex {
 
     private static func resolve() -> Rex? {
         guard let image = RexImage.find() else { return nil }
-        guard let pv = image.metadata(rxs(RXN_145), kind: 17, qualified: rxs(RXN_158)) else {
-            return fail(rxs(RXN_158))
-        }
+        let old = image.metadata(rxs(RXN_148), kind: 17, qualified: rxs(RXN_164))
+        guard let pv = old ?? image.metadata(rxs(RXN_239), kind: 17, qualified: rxs(RXN_240))
+        else { return fail(rxs(RXN_164)) }
+        let stackName = old != nil ? rxs(RXN_148) : rxs(RXN_239)
         let names = image.descriptor(of: pv).fieldNames
         let offsets = structFieldOffsets(pv)
-        guard names.count == offsets.count else { return fail("\(rxs(RXN_145))'s fields") }
+        guard names.count == offsets.count else { return fail("\(rxs(RXN_148))'s fields") }
         let fields = Dictionary(zip(names, offsets), uniquingKeysWith: { a, _ in a })
-        for f in [rxs(RXN_042), rxs(RXN_136), rxs(RXN_044)] where fields[f] == nil {
-            return fail("\(rxs(RXN_145)).\(f)")
+        for f in [rxs(RXN_042), rxs(RXN_139), rxs(RXN_044)] where fields[f] == nil {
+            return fail("\(rxs(RXN_148)).\(f)")
         }
         guard let viewProto = Lib.view, let bodyReq = Lib.viewBody else {
             return fail("SwiftUI.View")
@@ -47,7 +49,7 @@ struct Rex {
             keep["stack.conformance"] = cached?["stack.conformance"]
         } else {
             guard let t = swift_conformsToProtocol(pv, viewProto) else {
-                return fail("\(rxs(RXN_145))'s View conformance")
+                return fail("\(rxs(RXN_148))'s View conformance")
             }
             wt = t
             let cd = t.load(as: UnsafeRawPointer.self)
@@ -65,15 +67,15 @@ struct Rex {
             mutating: wt.assumingMemoryBound(to: UnsafeRawPointer?.self))
         guard let body = witnesses[idx + 1], image.contains(body) else {
             return fail(
-                "\(rxs(RXN_145)).body (witness \(idx + 1): \(String(describing: witnesses[idx + 1])), outside Rex's code)"
+                "\(rxs(RXN_148)).body (witness \(idx + 1): \(String(describing: witnesses[idx + 1])), outside Rex's code)"
             )
         }
 
         RexCache.store(image, "tabs", keep)
-        return Rex(image: image, stack: pv, stackWitnesses: witnesses, bodySlot: idx + 1)
+        return Rex(image: image, stack: pv, stackWitnesses: witnesses, bodySlot: idx + 1, stackName: stackName)
     }
 
-    func describe() -> String { "\(rxs(RXN_145)) body slot \(bodySlot)" }
+    func describe() -> String { "\(stackName) body slot \(bodySlot)" }
 }
 
 let swift_getWitnessTable = unsafeBitCast(

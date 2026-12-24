@@ -1,0 +1,9 @@
+{
+    "name": "Dvorak",
+    "keys": {
+        "cmd+shift+h": "pane.focus.left",
+        "cmd+shift+t": "pane.focus.down",
+        "cmd+shift+n": "pane.focus.up",
+        "cmd+shift+s": "pane.focus.right"
+    }
+}

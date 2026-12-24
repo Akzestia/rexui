@@ -36,6 +36,8 @@ bool on_screen(RXNode* n);
 void web_load(RXNode* n, NSString* text);
 void web_adblock_settings(RXNode* n);
 void web_prepared(RXNode* n);
+void web_prepare_later(RXNode* n, void (^work)(void));
+void web_prepare_due(RXNode* n);
 void close_web(RXNode* n);
 RXNode* web_at(NSView* v);
 bool web_key(NSEvent* e);

@@ -10,6 +10,7 @@ Dock {
     property var ink: dark ? "#e3e5e8" : "#1d1f23"
     property var start: pane.args[0] || "https://duckduckgo.com"
     property bool editing: false
+    property bool shown: false
 
     Row {
         visible: editing
@@ -45,7 +46,8 @@ Dock {
         search: "https://duckduckgo.com/?q="
         url: start
         onCurrentUrlChanged: if (!editing) address.text = currentUrl
-        onFailed: { editing = true; address.text = currentUrl || start }
+        onLoaded: shown = true
+        onFailed: if (!shown) { editing = true; address.text = currentUrl || start }
         onCommand: if (name === "address") { editing = true; address.text = currentUrl; address.forceActiveFocus() }
     }
 }

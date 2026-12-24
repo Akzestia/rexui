@@ -4,7 +4,7 @@ use "components"
 
 Dock {
     side: "right"; width: 360; group: "side"
-    bar: "float"; barKey: "cmd+alt+s"; groupKey: "cmd+shift+s"; transition: "melt"; iconFly: true
+    bar: "float"; barKey: "cmd+alt+s"; groupKey: "cmd+shift+b"; transition: "melt"; iconFly: true
     key: "cmd+shift+i"; title: qsTr("AIC monitor"); icon: "gearshape.2.fill"
     color: surface; padding: 18; spacing: 16
 

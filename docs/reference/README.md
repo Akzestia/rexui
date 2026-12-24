@@ -28,7 +28,7 @@ use "rexui"
 
 Dock {
     side: "right"; width: 300; padding: 16; spacing: 12
-    key: "cmd+shift+h"
+    key: "cmd+shift+y"
     title: qsTr("Hello"); icon: "hand.wave.fill"
 
     property bool loud: false
@@ -42,7 +42,7 @@ Dock {
 }
 ```
 
-cmd+shift+h slides it out. Edit and save: it changes at once. `rexui check` prints a file's errors with their lines
+cmd+shift+y slides it out. Edit and save: it changes at once. `rexui check` prints a file's errors with their lines
 (they're also in `~/Library/Logs/rexui.log`), and debug mode (cmd+alt+i) shows every element, its properties and
 bindings, and a console that runs code in a file's scope.
 

@@ -98,7 +98,7 @@ Dock {
                                                       core.hd("Missions"),
                                                       core.rexuiOpt(core.tx("missions-folder", "Folder", "~/Documents/Missions", "Where Missions keeps missions.md (made with the first mission).")),
                                                       core.hd("Game"),
-                                                      core.rexuiOpt(core.ch("endfield-game-keys", "Keys", "qwerty", "system:Auto|dvorak:Dvorak|qwerty:QWERTY", "cmd+alt+g's Endfield: Auto, the game gets the keys you type; Dvorak, for a keyboard typing Dvorak itself (its firmware, macOS on ABC): every key as typed but its ,aoe, which are WASD (the game's E, O and , are on no key); QWERTY, WASD are where WASD are with macOS on any layout. Steam starts again with a new one.")),
+                                                      core.rexuiOpt(core.ch("endfield-game-keys", "Keys", "dvorak", "system:Auto|dvorak:Dvorak|qwerty:QWERTY", "cmd+alt+g's Endfield: Auto, the game gets the keys you type; Dvorak, for a keyboard typing Dvorak itself (its firmware, macOS on ABC): every key as typed but its ,aoe, which are WASD (the game's E, O and , are on no key); QWERTY, WASD are where WASD are with macOS on any layout. Steam starts again with a new one.")),
                                                       core.hd("Account"),
                                                       core.rexuiOpt(core.ch("skport-browser", "Login from", "zen", "zen:Zen|firefox:Firefox", "The browser you're logged in to SKPort in: the Account reads your Endfield account with that login (a copy of its cookies, only read).")),
                                                       core.rexuiOpt(core.sw("skport-demo", "Demo", true, "A made-up account instead of yours: the Account and the Terminal filled without an SKPort login. Nothing is read or sent. Off: your own account, with your browser's SKPort login.")),
@@ -270,6 +270,7 @@ Dock {
                             model: modelData.search ? (core.query ? core.found(core.query) : []) : (ready || index === core.section ? modelData.rows : [])
                             delegate: Rectangle {
                                 property var r: modelData
+                                property bool keyRecording: false
                                 radius: 0; padding: r.k === "heading" || r.k === "note" ? 0 : 14
                                 horizontalPadding: r.k === "heading" || r.k === "note" ? 4 : 16; verticalPadding: r.k === "heading" ? 6 : (r.k === "note" ? 0 : 14)
                                 color: r.k === "heading" || r.k === "note" ? "transparent" : container
@@ -322,6 +323,27 @@ Dock {
                                                     visible: r.key === "background-gif"
                                                     Icon { name: "folder"; font.size: 12; color: inkDim }
                                                     Button { onClicked: gifFile.open() }
+                                                }
+                                            }
+                                        }
+                                        Row {
+                                            visible: r.k === "key"; spacing: 6
+                                            Stack {
+                                                visible: r.k === "key" && !keyRecording && core.keyShown(r) !== ""
+                                                Rectangle {
+                                                    radius: 0; color: containerHighest; horizontalPadding: 8; verticalPadding: 4
+                                                    Row { spacing: 6; valign: "center"; KeyCap { key: r.k === "key" ? core.keyShown(r) : ""; small: true }; Icon { name: "xmark"; font.size: 9; color: caption } }
+                                                }
+                                                Button { onClicked: core.setv(r, r.none ?? "") }
+                                            }
+                                            Stack {
+                                                Rectangle {
+                                                    width: 130; radius: 0; color: keyRecording ? primaryContainer : containerHigh; horizontalPadding: 8; verticalPadding: 4
+                                                    Text { text: keyRecording ? qsTr("Press keys…") : (r.k === "key" && core.keyShown(r) ? qsTr("Change") : qsTr("+ key")); font.size: 12; font.mono: true; color: keyRecording ? onPrimaryContainer : inkDim }
+                                                }
+                                                Button {
+                                                    onClicked: { keyRecording = !keyRecording; recordKey(keyRecording); }
+                                                    onKeyRecorded: { keyRecording = false; if (key) core.setv(r, key); }
                                                 }
                                             }
                                         }

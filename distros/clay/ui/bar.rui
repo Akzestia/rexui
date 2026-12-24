@@ -344,6 +344,7 @@ Dock {
                     opening: "grow"; closeAnimation: 330
                     property bool built: false
                     onOpenChanged: if (open) built = true
+                    Timer { interval: 300; running: !desk.built; repeat: false; onTriggered: desk.built = true }
 
                     Stack {
                         Shader {

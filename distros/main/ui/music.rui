@@ -3,7 +3,7 @@
 Dock {
     side: "right"; width: 320
     group: "side"; title: qsTr("Music"); icon: "music.note"; iconColor: "#ff375f"
-    groupKey: "cmd+shift+s"
+    groupKey: "cmd+shift+b"
 
     Process { id: prefs; command: ["rexui-prefs", "dashboard"] }
     property var look: prefs.state

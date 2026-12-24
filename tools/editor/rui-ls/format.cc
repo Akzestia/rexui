@@ -1,7 +1,9 @@
 // Copyright (c) 2026-present アクゼスティア
 // SPDX-License-Identifier: LicenseRef-rexui-1.0
+#include <cctype>
 #include <cstring>
 #include <regex>
+#include <string_view>
 
 #include "engine/base/arena.h"
 #include "engine/syntax/rui.h"
@@ -26,6 +28,7 @@ struct Mode {
     bool cont = false;
     bool has_first = false;
     Indent first;
+    size_t open = 0;
 };
 
 bool ws(char c) {
@@ -88,6 +91,47 @@ std::string format(const std::string& text, const J& options) {
         if (at(j) == '/' && (at(j + 1) == '/' || at(j + 1) == '*'))
             return false;
         return j < text.size() && std::strchr("?:.+-*/&|=<>", text[j]) && text[j];
+    };
+    auto regex_end = [&](size_t from, size_t i, size_t end) -> size_t {
+        auto name_part = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$'; };
+        size_t b = i;
+        while (b > from && ws(text[b - 1]))
+            b--;
+        if (b > from) {
+            char p = text[b - 1];
+            if ((p == '+' || p == '-') && b - from >= 2 && text[b - 2] == p)
+                return 0;
+            if (!std::strchr("(,=:[!&|?{;+-*%<>~^", p)) {
+                if (!name_part(p))
+                    return 0;
+                size_t w = b;
+                while (w > from && name_part(text[w - 1]))
+                    w--;
+                std::string_view word(text.data() + w, b - w);
+                bool keyword = false;
+                for (std::string_view k :
+                     {"return", "typeof", "case", "in", "of", "void", "delete", "new", "else", "do"})
+                    keyword = keyword || word == k;
+                if (!keyword)
+                    return 0;
+            }
+        }
+        bool cls = false;
+        for (size_t j = i + 1; j < end; j++) {
+            char c = text[j];
+            if (c == '\\') {
+                if (++j >= end)
+                    return 0;
+                continue;
+            }
+            if (c == '[')
+                cls = true;
+            else if (c == ']')
+                cls = false;
+            else if (c == '/' && !cls)
+                return j;
+        }
+        return 0;
     };
     static const std::regex key_colon(
         R"(^((?:readonly\s+)?(?:property\s+(?:[A-Za-z_$][\w$]*\s+)?)?[A-Za-z_$][\w$.]*)\s*:(?!:)\s*(?=\S))");
@@ -161,7 +205,7 @@ std::string format(const std::string& text, const J& options) {
                     modes.pop_back();
                 else if (c == '$' && at(i + 1) == '{') {
                     Mode b;
-                    b.ch = '{', b.orig = orig, b.indent = indent;
+                    b.ch = '{', b.orig = orig, b.indent = indent, b.open = i + 2;
                     modes.push_back(b);
                     i++;
                 }
@@ -192,6 +236,15 @@ std::string format(const std::string& text, const J& options) {
                     m->value_start = static_cast<long>(i);
                 continue;
             }
+            if (c == '/') {
+                size_t close = regex_end(m ? m->open : 0, i, end);
+                if (close) {
+                    if (at_element && m && m->value && m->value_start < 0)
+                        m->value_start = static_cast<long>(i);
+                    i = close;
+                    continue;
+                }
+            }
             if (c == '`') {
                 Mode t;
                 t.tmpl = true;
@@ -206,7 +259,7 @@ std::string format(const std::string& text, const J& options) {
             if (c == '(' || c == '[' || c == '{') {
                 bool element = c == '{' && at_element && std::regex_search(text.substr(start, i - start), element_open);
                 Mode b;
-                b.ch = c, b.element = element, b.orig = orig, b.indent = indent;
+                b.ch = c, b.element = element, b.orig = orig, b.indent = indent, b.open = i + 1;
                 modes.push_back(b);
                 continue;
             }

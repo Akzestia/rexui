@@ -9,6 +9,7 @@
 @property(nonatomic, strong) NSMutableArray<NSDictionary*>* todo;
 @property(nonatomic, copy) void (^done)(void);
 @property(nonatomic, strong) RXStorageImport* keep;
+@property(nonatomic, strong) NSMutableArray<void (^)(void)>* waiters;
 @end
 
 @implementation RXStorageImport
@@ -19,6 +20,9 @@
         self.web = nil;
         if (self.done)
             self.done();
+        for (void (^w)(void) in self.waiters)
+            w();
+        self.waiters = nil;
         self.keep = nil;
         return;
     }
@@ -57,6 +61,9 @@
 }
 @end
 
+static NSMutableSet<NSString*>* g_imported;
+static NSMutableDictionary<NSString*, RXStorageImport*>* g_importing;
+
 void import_storage(RXNode* n) {
     id sites = obj(n, P::storage);
     NSString* spec = str(n, P::cookies, @"");
@@ -91,18 +98,54 @@ void import_storage(RXNode* n) {
             RXNode* n2 = weak;
             if (!n2)
                 return;
+            if (!g_imported)
+                g_imported = [NSMutableSet set];
+            if (!g_importing)
+                g_importing = [NSMutableDictionary dictionary];
+            NSMutableArray* left = [NSMutableArray array];
+            NSMutableSet<RXStorageImport*>* others = [NSMutableSet set];
+            NSMutableArray<NSString*>* keys = [NSMutableArray array];
+            for (NSDictionary* job in todo) {
+                NSString* key = [NSString stringWithFormat:@"%@ %@", [job[@"origin"] absoluteString], job[@"stamp"]];
+                if (RXStorageImport* running = g_importing[key])
+                    [others addObject:running];
+                if ([g_imported containsObject:key])
+                    continue;
+                [g_imported addObject:key];
+                [keys addObject:key];
+                [left addObject:job];
+            }
+            __block int waiting = (int)others.count + (left.count ? 1 : 0);
+            void (^one_done)(void) = ^{
+                if (--waiting == 0)
+                    if (RXNode* held = weak)
+                        web_prepared(held);
+            };
+            for (RXStorageImport* o in others) {
+                if (!o.waiters)
+                    o.waiters = [NSMutableArray array];
+                [o.waiters addObject:one_done];
+            }
+            if (!left.count) {
+                if (!others.count)
+                    web_prepared(n2);
+                return;
+            }
             WKWebView* mine = (WKWebView*)n2.view;
             RXStorageImport* imp = [RXStorageImport new];
             WKWebViewConfiguration* cfg = [WKWebViewConfiguration new];
             cfg.websiteDataStore = mine.configuration.websiteDataStore;
             imp.web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 10, 10) configuration:cfg];
             imp.web.navigationDelegate = imp;
-            imp.todo = todo;
+            imp.todo = left;
             imp.keep = imp;
             imp.done = ^{
-                if (RXNode* held = weak)
-                    web_prepared(held);
+                for (NSString* k in keys)
+                    [g_importing removeObjectForKey:k];
+                one_done();
             };
+            for (NSString* k in keys)
+                g_importing[k] = imp;
             [imp next];
         });
     });

@@ -4,7 +4,7 @@ Dock {
     side: "right"; width: 520
     group: "side"; title: "Twitch"; iconColor: "#9146ff"
     icon: web.favicon || "play.tv.fill"
-    key: "cmd+shift+t"
+    key: "cmd+shift+y"
 
     Rectangle {
         grow: 1; radius: 10

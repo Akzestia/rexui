@@ -3,6 +3,7 @@
 #include "ui/ui.h"
 
 Theme g_theme;
+static NSColor* theme_ink(bool dark);
 
 NSString* hex(NSColor* c) {
     NSColor* s = [c colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
@@ -17,8 +18,20 @@ void update_theme(void) {
     double lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
     g_theme.dark = lum < 0.5;
     g_theme.bg = [NSColor colorWithSRGBRed:rgb[0] green:rgb[1] blue:rgb[2] alpha:1];
-    g_theme.fg = g_theme.dark ? [NSColor colorWithSRGBRed:0.93 green:0.93 blue:0.95 alpha:1]
-                              : [NSColor colorWithSRGBRed:0.1 green:0.1 blue:0.12 alpha:1];
+    g_theme.fg = theme_ink(g_theme.dark);
+}
+
+static NSColor* theme_ink(bool dark) {
+    return dark ? [NSColor colorWithSRGBRed:0.93 green:0.93 blue:0.95 alpha:1]
+                : [NSColor colorWithSRGBRed:0.1 green:0.1 blue:0.12 alpha:1];
+}
+
+bool is_dark(NSColor* fill) {
+    NSColor* c = [fill colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    return c ? 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent < 0.5 : g_theme.dark;
+}
+NSColor* ink_on(NSColor* fill) {
+    return is_dark(fill) == g_theme.dark ? g_theme.fg : theme_ink(!g_theme.dark);
 }
 
 static NSColor* parse_color_text(NSString* value, bool* themed);

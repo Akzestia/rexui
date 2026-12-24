@@ -550,7 +550,7 @@ static void place_list(RXNode* n, NSRect frame) {
     [sv setContentHeight:y];
     if (flag(n, P::follow, false) && at_end)
         sv.offset = sv.maxOffset;
-    if ((n.reveal_pending || n.revealed_of != kids.count) && top >= 0) {
+    if (((n.reveal_pending && !sv.held) || n.revealed_of != kids.count) && top >= 0) {
         if ([str(n, P::revealAlign, @"") isEqualToString:@"center"]) {
             [sv glideTo:(top + bottom - h) / 2 ms:n.revealed_of == kids.count ? num(n, P::revealAnimation, 0) : 0];
         } else {

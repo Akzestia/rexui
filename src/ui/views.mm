@@ -1,5 +1,6 @@
 // Copyright (c) 2026-present アクゼスティア
 // SPDX-License-Identifier: LicenseRef-rexui-1.0
+#include "core/motion/bounce.h"
 #include "web/web.h"
 
 #include <cstring>
@@ -34,7 +35,10 @@ void scrolls_pay_owed(RXDoc* doc) {
     }
 }
 
+static void scroll_tick(id owner, const RXFrame* f);
 @implementation RXScrollLayer {
+    double _held_until;
+    bool _hold_timer;
     CALayer* _knob;
     NSColor* _knob_fg;
     CGFloat _height;
@@ -46,6 +50,21 @@ void scrolls_pay_owed(RXDoc* doc) {
     int _glides;
     std::vector<RXTextLayer*> _owed;
     CGFloat _was;
+    rx::motion::Bounce _bounce;
+    double _remaining;
+    double _at;
+    bool _touching;
+    double _event_at, _frame_at;
+    uint32_t _tick;
+}
+- (double)stretch {
+    return _bounce.x;
+}
+- (bool)moving {
+    return _tick != 0;
+}
+- (CGFloat)origin {
+    return _base - _offset + _bounce.x;
 }
 - (RXNode*)node {
     return _w_node;
@@ -85,8 +104,8 @@ void scrolls_pay_owed(RXDoc* doc) {
 - (void)setContentHeight:(CGFloat)h {
     _height = h;
     CGRect f = _horizontal
-        ? CGRectMake(_base - _offset, 0, MAX(h - _base, self.bounds.size.width), self.bounds.size.height)
-        : CGRectMake(0, _base - _offset, self.bounds.size.width, MAX(h - _base, self.bounds.size.height));
+        ? CGRectMake(self.origin, 0, MAX(h - _base, self.bounds.size.width), self.bounds.size.height)
+        : CGRectMake(0, self.origin, self.bounds.size.width, MAX(h - _base, self.bounds.size.height));
     if (!CGRectEqualToRect(_doc.frame, f))
         _doc.frame = f;
     self.offset = _offset;
@@ -140,7 +159,7 @@ void scrolls_pay_owed(RXDoc* doc) {
 }
 - (void)setOffset:(CGFloat)y {
     y = round(MAX(0, MIN(y, self.maxOffset)));
-    if (y == _offset && (_horizontal ? _doc.frame.origin.x : _doc.frame.origin.y) == _base - y)
+    if (y == _offset && (_horizontal ? _doc.frame.origin.x : _doc.frame.origin.y) == _base - y + _bounce.x)
         return;
     if (_ca_glide && !_gliding)
         [self stopGlide];
@@ -148,9 +167,9 @@ void scrolls_pay_owed(RXDoc* doc) {
     _offset = y;
     CGRect f = _doc.frame;
     if (_horizontal)
-        f.origin.x = _base - y;
+        f.origin.x = self.origin;
     else
-        f.origin.y = _base - y;
+        f.origin.y = self.origin;
     _doc.frame = f;
     CGFloat h = self.extent;
     if (_height > h && h > 0) {
@@ -239,6 +258,7 @@ static bool natives_in(RXNode* list) {
     return false;
 }
 - (void)glideTo:(CGFloat)y ms:(double)ms {
+    [self settle];
     [_glide cancel];
     _glide = nil;
     CGFloat shown = [self shownOffset];
@@ -305,21 +325,165 @@ static bool natives_in(RXNode* list) {
         fade_layer(self->_knob, 0, 300, nil);
     });
 }
+- (bool)held {
+    return _held_until > CACurrentMediaTime();
+}
+- (void)holdOver {
+    _held_until = 0;
+}
+- (void)hold {
+    RXNode* n = self.node;
+    const double ms = n && is_list(n) ? num(n, P::revealHold, 0) : 0;
+    if (ms <= 0)
+        return;
+    _held_until = CACurrentMediaTime() + ms / 1000;
+    if (!_hold_timer)
+        [self holdFor:ms];
+}
+- (void)holdFor:(double)ms {
+    _hold_timer = true;
+    __weak RXScrollLayer* weak = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((ms + 5) * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        RXScrollLayer* l = weak;
+        if (!l)
+            return;
+        l->_hold_timer = false;
+        if (l->_held_until == 0)
+            return;
+        const double left = (l->_held_until - CACurrentMediaTime()) * 1000;
+        if (left > 0)
+            return [l holdFor:left];
+        l->_held_until = 0;
+        RXNode* n = l.node;
+        if (!n || !n.doc)
+            return;
+        n.reveal_pending = true;
+        invalidate(n);
+        schedule_layout(n.doc, false);
+    });
+}
 - (void)scrollWheel:(NSEvent*)e {
+    [self hold];
     [_glide cancel];
     _glide = nil;
     CGFloat shown = [self shownOffset];
     [self stopGlide];
+    if (shown != _offset)
+        self.offset = shown;
     const CGFloat raw = _horizontal && e.scrollingDeltaX != 0 ? e.scrollingDeltaX : e.scrollingDeltaY;
-    CGFloat d = e.hasPreciseScrollingDeltas ? raw : raw * 12;
-    self.offset = shown - d;
     [self showKnob];
+    if (!e.hasPreciseScrollingDeltas) {
+        const double d = raw * 12;
+        if (d == 0)
+            return;
+        if (_remaining * d < 0)
+            _remaining = 0;
+        _bounce.hit = false;
+        _remaining += d;
+        return [self move];
+    }
+    const NSEventPhase p = e.phase, m = e.momentumPhase;
+    const double gap = e.timestamp - _event_at, dt = MAX(0.004, MIN(0.05, gap));
+    _event_at = e.timestamp;
+    _remaining = 0;
+    if (p & (NSEventPhaseMayBegin | NSEventPhaseBegan))
+        _bounce.caught();
+    if (p & (NSEventPhaseMayBegin | NSEventPhaseBegan | NSEventPhaseChanged | NSEventPhaseStationary))
+        _touching = true;
+    if (p & (NSEventPhaseEnded | NSEventPhaseCancelled))
+        _touching = false, _bounce.let_go();
+    if (!p && !m) {
+        _touching = false;
+        if (gap > 0.15)
+            _bounce.hit = false;
+    }
+    const double left = [self by:_touching ? _bounce.take_in(raw) : raw];
+    const double max = self.most;
+    if (left != 0 && max > 0) {
+        if (_touching)
+            _bounce.pull(left, max);
+        else
+            _bounce.meet(left, dt, max, g_config.pane_scroll_bounce_spring[0]);
+    }
+    [self placeStretch];
+    if (!_bounce.still())
+        [self move];
+}
+- (double)most {
+    return g_config.pane_scroll_bounce ? MIN(g_config.pane_scroll_bounce_size, self.extent / 4) : 0;
+}
+- (double)by:(double)d {
+    if (fabs(_at - _offset) > 1)
+        _at = _offset;
+    const double to = MAX(0, MIN(_at - d, self.maxOffset)), left = d - (_at - to);
+    _at = to;
+    self.offset = to;
+    return fabs(left) < 1e-6 ? 0 : left;
+}
+- (void)placeStretch {
+    CGRect f = _doc.frame;
+    const CGFloat o = self.origin;
+    if ((_horizontal ? f.origin.x : f.origin.y) == o)
+        return;
+    if (_horizontal)
+        f.origin.x = o;
+    else
+        f.origin.y = o;
+    _doc.frame = f;
+    if (RXNode* n = self.node; n && natives_in(n))
+        place_natives(n.doc);
+}
+- (void)move {
+    if (_tick)
+        return;
+    RXNode* n = self.node;
+    if (!n)
+        return;
+    _frame_at = 0;
+    _tick = ui_clock_add(RX_TICK_SCROLL, 120, host_of(n), self, scroll_tick);
+}
+- (void)settle {
+    ui_clock_remove(_tick);
+    _tick = 0;
+    _remaining = 0;
+    _bounce = {};
+    [self placeStretch];
+}
+- (void)frame:(const RXFrame*)f {
+    RXNode* n = self.node;
+    if (!n || !node_on_screen(n))
+        return [self settle];
+    const double dt = MAX(0.001, MIN(0.05, _frame_at ? f->target - _frame_at : f->duration));
+    _frame_at = f->target;
+    const double max = self.most, omega = g_config.pane_scroll_bounce_spring[0],
+                 zeta = g_config.pane_scroll_bounce_spring[1];
+    const double tau = g_config.pane_scroll_smooth ? g_config.pane_scroll_ms / 3000 : 0;
+    if (_remaining != 0) {
+        double step = tau > 0 ? _remaining * (1 - exp(-dt / tau)) : _remaining;
+        if (fabs(_remaining - step) < 0.5)
+            step = _remaining;
+        _remaining -= step;
+        const double left = [self by:step];
+        if (left != 0 && (max <= 0 || _bounce.meet(left, dt, max, omega)))
+            _remaining = 0;
+    }
+    if (!_touching && !_bounce.still()) {
+        if (max > 0)
+            _bounce.step(dt, max, omega, zeta);
+        else
+            _bounce = {};
+    }
+    [self placeStretch];
+    if (_remaining == 0 && _bounce.still())
+        [self settle];
 }
 - (bool)onKnobStrip:(CGPoint)q {
     return self.maxOffset > 0
         && (_horizontal ? q.y >= self.bounds.size.height - 10 : q.x >= self.bounds.size.width - 10);
 }
 - (void)dragKnob:(CGPoint)q {
+    [self hold];
+    [self settle];
     [_glide cancel];
     _glide = nil;
     [self stopGlide];
@@ -328,6 +492,10 @@ static bool natives_in(RXNode* list) {
     [self showKnob];
 }
 @end
+
+static void scroll_tick(id owner, const RXFrame* f) {
+    [(RXScrollLayer*)owner frame:f];
+}
 
 @implementation RXSliderLayer {
     CALayer *_track, *_fill, *_knob;

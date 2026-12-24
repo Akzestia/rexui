@@ -182,7 +182,7 @@ void vlist_place(RXNode* n, NSRect frame) {
         sv.offset = py + hs.y(anchor) + into;
     const NSInteger reveal = (NSInteger)num(n, P::reveal, -1);
     const NSUInteger rows = hs.count();
-    if ((n.reveal_pending || n.revealed_of != rows) && reveal >= 0 && (NSUInteger)reveal < rows) {
+    if (((n.reveal_pending && !sv.held) || n.revealed_of != rows) && reveal >= 0 && (NSUInteger)reveal < rows) {
         const CGFloat ry = py + hs.y((uint32_t)reveal), rh = hs.height((uint32_t)reveal);
         if ([str(n, P::revealAlign, @"") isEqualToString:@"center"])
             [sv glideTo:(2 * ry + rh - h) / 2 ms:n.revealed_of == rows ? num(n, P::revealAnimation, 0) : 0];

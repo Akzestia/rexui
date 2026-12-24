@@ -25,6 +25,7 @@ enum Embed {
             PaneLink.sizeChanged = { size, scale in
                 rexui_embed_set_pane(Double(size.width), Double(size.height), Double(scale))
             }
+            nativeQuit()
         }
         PaneLink.placeMove = { f, w in
             fraction = f
@@ -56,6 +57,34 @@ enum Embed {
             NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) {
                 n in
                 if let w = n.object as? NSWindow, isAdopted(w) { release() }
+            }
+        }
+    }
+
+    static func nativeQuit() {
+        var askedAt: Date?
+        PaneLink.quit = {
+            let name = ProcessInfo.processInfo.processName
+            if let t = askedAt, Date().timeIntervalSince(t) < 20 {
+                rexPaneLine("embed: cmd+q again: \(name) sent SIGTERM")
+                kill(getpid(), SIGTERM)
+                return
+            }
+            askedAt = Date()
+            if let menu = NSApp.mainMenu?.items.first?.submenu,
+                let i = menu.items.firstIndex(where: {
+                    $0.action == #selector(NSApplication.terminate(_:))
+                        || ($0.keyEquivalent == "q"
+                            && $0.keyEquivalentModifierMask.intersection([.command, .shift, .option, .control])
+                                == .command)
+                })
+            {
+                rexPaneLine("embed: cmd+q: \(name)'s own \(menu.items[i].title) (cmd+q again within 20 s: SIGTERM)")
+                menu.update()
+                menu.performActionForItem(at: i)
+            } else {
+                rexPaneLine("embed: cmd+q: \(name) has no Quit item: terminated")
+                NSApp.terminate(nil)
             }
         }
     }
@@ -391,7 +420,7 @@ enum Embed {
     static func pickCursor() {
         guard let p = mouse, let w = adopted else { return }
         var best: (depth: Int, cursor: NSCursor)?
-        for r in rects where r.view.window === w && !isSDLText(r.view) {
+        for r in rects where r.view.window === w && !isSDLText(r.view) && r.cursor.image.size != .zero {
             let local = r.view.convert(p, from: nil)
             guard r.rect.contains(local) else { continue }
             var d = 0

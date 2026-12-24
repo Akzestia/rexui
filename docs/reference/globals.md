@@ -17,7 +17,7 @@ takes time return a promise (`.then(...)`).
 ## rex
 
 **Tabs and sessions.** `rex.tab` (the active tab, from 1), `rex.tabs` (how many), `rex.titles` (their titles);
-`rex.session` (the session's label), `rex.sessionId`, `rex.sessions` (`[{id, label}]`, every session on the server).
+`rex.session` (the session's label), `rex.sessionId`, `rex.sessions` (`[{id, label}]`, every session on the server but the quick terminal's).
 
 | | |
 |-|-|
@@ -79,6 +79,7 @@ Rectangle { color: theme.dark ? "#10ffffff" : "#10000000" }
 | `panes.busy`, `panes.arriving` | Rex's pane commands in flight; a pane about to come in |
 | `panes.fps` | each pane's frames a second: `{block: n}` |
 | `panes.previews` | the copies of other tabs' panes drawn in tab previews |
+| `panes.quick` | the quick terminal's background: one entry as big as the whole quick terminal, while `quick_terminal_style` is `"rexui"` and a `Panes` file is loaded |
 
 A pane command that fails comes as a notice too.
 
@@ -91,14 +92,14 @@ for a widget's (`pane.id`, `pane.args`).
 ## context
 
 `context.hoveredLink` (the link under the pointer in a terminal), `context.hasSelection` and `context.block` (in a
-context menu: whether the terminal clicked has a selection, and its pane).
+context menu: whether the terminal clicked has a selection, and its pane: one of `panes.list`, or of `panes.quick`).
 
 ## keys
 
 `keys.list`: every key there is, for a distro to show its own key overview: `[{key, title, kind, group, from, source}]`
 (`from: "rexui"`: docks, Drawers, Shortcuts; `"init.lua"`: Rex's key bindings; `"rex"`: Rex's menu items).
 `keys.pending`: Rex's half-typed key sequence (`{modes, keys: ["ctrl+x"]}`). `keys.hints`: Rex is showing its ⌘-held
-tab hints.
+tab hints. `keys.layouts`: the keyboard layouts there are, `[{file, name}]` (`keyboard_layout`).
 
 ## shared
 
@@ -114,7 +115,7 @@ you're not looking at, a config reload, an update), and the distro's own. Each n
 |-|-|
 | `notices.list` | newest first, the last 50: `{id, source, title, subtitle, body, tone, status, session, block, tab, progress, actions, time, to}` (`source`: `terminal`, `activity`, `notice`, `remote`, `rex`, `rexui`; `tone`: `standard`, `accent`, `success`, `warning`, `error`; `to`: who shows it, `rex` or `docks`) |
 | `notices.badge`, `notices.setBadge(text)` | the Dock badge Rex sets; one of your own instead (`null`: Rex's again) |
-| `notices.taking` | rui-config.lua's `notifications = "rexui"`: Rex shows none of them, the docks do |
+| `notices.taking` | rui-config.lua's `notifications = "rexui"` (Rex shows none of them, the docks do) or `"off"` (nobody shows them, and none is listed) |
 | `notices.post({title, subtitle, body, tone, status, sound, system, rex, symbol, dismissible})` | one of the distro's own (`system: true`: a macOS notification too; `rex: true`: shown in Rex's own notice as well); its id |
 | `notices.reveal(id)`, `notices.dismiss(id)`, `notices.clear()` | shows its pane; out of the list |
 | `notices.play(sound)` | a macOS sound's name, a file, or `"none"` |

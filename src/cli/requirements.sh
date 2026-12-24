@@ -7,7 +7,7 @@ stamp=build/requirements.ok
 fingerprint() {
     sw_vers -productVersion; uname -m; xcode-select -p 2>/dev/null; xcrun --show-sdk-version 2>/dev/null
     for t in just make bazel git; do command -v "$t" || echo "no $t"; done
-    /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "/Applications/Rex Beta.app/Contents/Info.plist" 2>/dev/null
+    /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$(src/cli/rexapp.sh)/Contents/Info.plist" 2>/dev/null
 }
 once=false
 if [ "${1:-}" = --once ]; then
@@ -109,14 +109,14 @@ if [ -n "$gen" ]; then ok cpu "$cpu" "the release build's -mcpu=apple-m1 runs on
 else warn cpu "${cpu:-unknown}" "not an Apple M chip: the release build is -mcpu=apple-m1"; fi
 
 step Rex
-rex="/Applications/Rex Beta.app"
-if [ -d "$rex" ]; then
+rex=$(src/cli/rexapp.sh)
+if [ -n "$rex" ]; then
     build=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$rex/Contents/Info.plist" 2>/dev/null)
     supported=$(grep -vE '^\s*(#|$)' src/rex/supported.txt 2>/dev/null | awk '{print $1}' | tr '\n' ' ' | sed 's/ $//')
     if [[ " $supported " == *" $build "* ]]; then ok Rex "build $build" "supported"
     else warn Rex "build $build" "supported: ${supported:-unknown}; another build may turn features off (rexui.log: rex deps)"; fi
 else
-    fail Rex "not found" "no $rex: rexui loads into a copy of your licensed Rex Beta"
+    fail Rex "not found" "no /Applications/Rex.app (or Rex Beta.app): rexui loads into a copy of your licensed Rex"
 fi
 
 section build

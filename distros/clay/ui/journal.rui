@@ -4,7 +4,7 @@ Dock {
     side: "right"; width: 440
     color: surface
     group: "side"; title: qsTr("Journal"); icon: "book.closed.fill"; iconColor: "#788c5d"
-    key: "cmd+shift+j"
+    key: conf.values["clay-journal-key"] || "cmd+shift+j"
 
     property string scheme: conf.values["clay-scheme"] || "auto"
     property bool light: scheme === "ivory" || (scheme === "auto" && !theme.dark)

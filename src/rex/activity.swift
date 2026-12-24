@@ -23,15 +23,15 @@ enum Activity {
     }
 
     static func snapshot() -> [[String: Any]] {
-        guard let pa = RexApp.object(rxs(RXN_001)), let src = field(pa, rxs(RXN_134)),
+        guard let pa = RexApp.object(rxs(RXN_001)), let src = field(pa, rxs(RXN_137)),
             let adapters = field(src, rxs(RXN_002)),
-            let sessions = field(adapters, rxs(RXN_135))
+            let sessions = field(adapters, rxs(RXN_138))
         else { return [] }
         var out: [[String: Any]] = []
         for entry in Mirror(reflecting: sessions).children {
-            guard let hs = field(entry.value, rxs(RXN_003)), let s = unwrap(field(hs, rxs(RXN_136))) else { continue }
+            guard let hs = field(entry.value, rxs(RXN_003)), let s = unwrap(field(hs, rxs(RXN_139))) else { continue }
             let sf = fields(s)
-            let sid = raw(sf[rxs(RXN_004)].flatMap { field($0, rxs(RXN_137)) })
+            let sid = raw(sf[rxs(RXN_004)].flatMap { field($0, rxs(RXN_140)) })
             let label = (sf[rxs(RXN_005)] as? String) ?? ""
             var tabOf: [String: String] = [:]
             var tabLabel: [String: String] = [:]
@@ -48,8 +48,8 @@ enum Activity {
                 }
             }
             guard let states = sf[rxs(RXN_010)] else { continue }
-            for kv in Mirror(reflecting: states).children {
-                let kvf = fields(kv.value)
+            for kv in elements(states) {
+                let kvf = fields(kv)
                 let block = raw(kvf["key"])
                 guard !block.isEmpty, let state = kvf[rxs(RXN_003)], let meta = unwrap(field(state, rxs(RXN_011))),
                     let tm = field(meta, rxs(RXN_003)), "\(type(of: tm))".hasSuffix(rxs(RXN_012))
@@ -65,7 +65,7 @@ enum Activity {
                 if let x = unwrap(tf[rxs(RXN_017)]), let code = field(x, rxs(RXN_018)) as? Int { e["lastExit"] = code }
                 if let pr = unwrap(tf[rxs(RXN_019)]) {
                     let pf = fields(pr)
-                    e["progressState"] = caseName(pf[rxs(RXN_138)])
+                    e["progressState"] = caseName(pf[rxs(RXN_141)])
                     if let v = unwrap(pf[rxs(RXN_019)]) as? UInt8 { e["progress"] = Double(v) / 100 }
                 }
                 var newest: Any?
@@ -80,7 +80,7 @@ enum Activity {
                 }
                 if let r = newest {
                     let rf = fields(r)
-                    e["status"] = caseName(rf[rxs(RXN_138)])
+                    e["status"] = caseName(rf[rxs(RXN_141)])
                     if let w = unwrap(rf[rxs(RXN_022)]) { e["waitReason"] = caseName(w) }
                     if let v = unwrap(rf[rxs(RXN_019)]) as? UInt8 { e["progress"] = Double(v) / 100 }
                     if let a = text(rf[rxs(RXN_023)]) ?? text(rf[rxs(RXN_024)]) { e["app"] = a }

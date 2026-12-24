@@ -10,7 +10,10 @@ enum Panes {
         let c = ObjectIdentifier(type(of: v))
         if let k = kinds[c] { return k }
         let n = NSStringFromClass(type(of: v))
-        let k: UInt8 = n.contains("AppKitPlatformViewHost") && n.contains(rxs(RXN_156)) ? 2 : 0
+        let k: UInt8 =
+            n.contains("AppKitPlatformViewHost") && n.contains(rxs(RXN_162))
+            ? 2
+            : n.contains(rxs(RXN_161)) ? 3 : n.contains(rxs(RXN_163)) ? 1 : 0
         kinds[c] = k
         return k
     }
@@ -18,11 +21,23 @@ enum Panes {
     private static func bridgeHosts(_ v: NSView, _ out: inout [NSView], _ depth: Int = 0) {
         let k = kind(v)
         if depth > 16 { return }
-        if k == 2 {
+        if k >= 2 {
             out.append(v)
             return
         }
+        if k == 1 {
+            if !toldLost {
+                toldLost = true
+                rexLog("panes: Rex has panes in no layout rexui knows (a Rex update?): not found")
+            }
+            return
+        }
         for s in v.subviews { bridgeHosts(s, &out, depth + 1) }
+    }
+    private static var toldLost = false
+
+    private static func layout(of host: NSView) -> Any? {
+        kind(host) == 3 ? host : field(host, "coreRepresentedViewProvider")
     }
 
     private static func fail(_ what: String) -> [String: NSView]? {
@@ -73,7 +88,7 @@ enum Panes {
             return nil
         }
         var why = "no controller"
-        if let layout = field(host, "coreRepresentedViewProvider"), let lazy = field(layout, rxs(RXN_041)),
+        if let layout = layout(of: host), let lazy = field(layout, rxs(RXN_041)),
             let c = unwrap(lazy), Mirror(reflecting: c).displayStyle == .class
         {
             let ctl = c as AnyObject
@@ -96,9 +111,7 @@ enum Panes {
     }
 
     private static func read(_ host: NSView) -> [String: NSView]? {
-        guard let layout = field(host, "coreRepresentedViewProvider") else {
-            return fail("coreRepresentedViewProvider")
-        }
+        guard let layout = layout(of: host) else { return fail("coreRepresentedViewProvider") }
         guard let lazy = field(layout, rxs(RXN_041)) else { return fail("the layout view's controller") }
         guard let ctl = unwrap(lazy) else { return [:] }
         guard Mirror(reflecting: ctl).displayStyle == .class, let hosts = field(ctl, rxs(RXN_040)) else {
@@ -108,7 +121,7 @@ enum Panes {
         for kv in Mirror(reflecting: hosts).children {
             let pair = Array(Mirror(reflecting: kv.value).children)
             guard pair.count == 2, let id = field(pair[0].value, rxs(RXN_000)) as? String else {
-                return fail("\(rxs(RXN_144)).rawValue")
+                return fail("\(rxs(RXN_147)).rawValue")
             }
             guard let v = pair[1].value as? NSView else { return fail("a pane host view") }
             out[id] = v

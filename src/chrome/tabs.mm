@@ -1,5 +1,6 @@
 // Copyright (c) 2026-present アクゼスティア
 // SPDX-License-Identifier: LicenseRef-rexui-1.0
+#include "base/rexapi.h"
 #include "base/trace.h"
 #include "chrome/chrome.h"
 #include "rex/rex.h"
@@ -19,11 +20,20 @@ static void find_tab_items(NSView* view, NSMutableArray<NSView*>* out) {
 }
 
 static NSArray<NSDictionary*>* g_sessions = @[];
+static NSDictionary* g_quick;
 static NSString *g_window_title, *g_last_session, *g_session_id_now;
 static bool g_listing, g_stale = true, g_relist;
 static double g_listed = -100;
 
 static void poll_session(NSWindow* w);
+
+static NSString* quick_session(void) {
+    NSData* d = [NSUserDefaults.standardUserDefaults objectForKey:RXNS(RXN_261)];
+    NSDictionary* s =
+        [d isKindOfClass:NSData.class] ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+    NSString* id_ = [s isKindOfClass:NSDictionary.class] ? s[RXNS(RXN_140)] : nil;
+    return [id_ isKindOfClass:NSString.class] ? id_ : nil;
+}
 
 static void list_sessions(void) {
     g_listing = true;
@@ -33,6 +43,8 @@ static void list_sessions(void) {
         NSData* data = rex_cli(@[@"session", @"ls", @"--json"], nil);
         NSDictionary* all = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         NSMutableArray* list = nil;
+        NSString* quick = quick_session();
+        NSDictionary* hidden = nil;
         if ([all isKindOfClass:NSDictionary.class] && [all[@"sessions"] isKindOfClass:NSArray.class]) {
             list = [NSMutableArray array];
             for (NSDictionary* s in all[@"sessions"]) {
@@ -41,7 +53,11 @@ static void list_sessions(void) {
                 NSString* label = [s[@"label"] isKindOfClass:NSString.class] ? s[@"label"] : @"";
                 if ([label hasPrefix:@"rexui-"])
                     continue;
-                [list addObject:@{@"id": s[@"session_id"], @"label": label}];
+                NSDictionary* one = @{@"id": s[@"session_id"], @"label": label};
+                if ([one[@"id"] isEqual:quick])
+                    hidden = one;
+                else
+                    [list addObject:one];
             }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -50,9 +66,10 @@ static void list_sessions(void) {
                 g_relist = false;
                 list_sessions();
             }
-            if (!list || [list isEqualToArray:g_sessions])
+            if (!list || ([list isEqualToArray:g_sessions] && (hidden == g_quick || [hidden isEqual:g_quick])))
                 return;
             g_sessions = list;
+            g_quick = hidden;
             g_last_session = nil;
             poll_session(ui_dock_window());
         });
@@ -93,7 +110,7 @@ static void poll_session(NSWindow* w) {
     if (!g_listing && ((g_stale && now - g_listed > 0.25) || now - g_listed > 30))
         list_sessions();
     NSDictionary* found = nil;
-    for (NSDictionary* s in g_sessions) {
+    for (NSDictionary* s in g_quick ? [g_sessions arrayByAddingObject:g_quick] : g_sessions) {
         NSString* label = s[@"label"];
         if (!label.length || label.length <= [found[@"label"] length])
             continue;
@@ -472,6 +489,36 @@ static NSView* find_labelled(NSView* view, NSString* label) {
     return nil;
 }
 
+static void close_tab_by_server(NSString* session, int index) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        auto call = [](const char* method, NSDictionary* args) -> NSDictionary* {
+            NSData* json = json_data(args, 0);
+            auto r = rx::rexapi::call(method, std::string_view((const char*)json.bytes, json.length));
+            if (!r.ok) {
+                rexui_log([NSString stringWithFormat:@"tabs: %s: %s", method, r.error.c_str()]);
+                return nil;
+            }
+            id o = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:r.payload.data()
+                                                                          length:r.payload.size()]
+                                                   options:0
+                                                     error:nil];
+            return [o isKindOfClass:NSDictionary.class] ? o : @{};
+        };
+        NSArray* windows = call("session.view", @{@"session_id": session})[@"windows"];
+        NSDictionary* w =
+            [windows isKindOfClass:NSArray.class] && index <= (int)windows.count ? windows[index - 1] : nil;
+        NSString* wid = [w isKindOfClass:NSDictionary.class] ? w[@"window_id"] : nil;
+        if (![wid isKindOfClass:NSString.class]) {
+            rexui_log([NSString stringWithFormat:@"tabs: no tab %d in the session to close", index]);
+            return;
+        }
+        if (call("session.close_window", @{@"session_id": session, @"window_id": wid}))
+            dispatch_async(dispatch_get_main_queue(), ^{
+                poll_tabs();
+            });
+    });
+}
+
 void rex_close_tab(int index) {
     if (!tabitem_class() || !tabbar_class())
         return;
@@ -486,11 +533,18 @@ void rex_close_tab(int index) {
         dispatch_async(dispatch_get_main_queue(), ^{
             poll_tabs();
         });
-    } else if ([b respondsToSelector:@selector(accessibilityPerformPress)] && [b accessibilityPerformPress]) {
-    } else {
-        rexui_log([NSString stringWithFormat:@"tabs: tab %d has no close button (%@)", index,
-                                             b ? NSStringFromClass(b.class) : @"none"]);
+        return;
     }
+    if ([b respondsToSelector:@selector(accessibilityPerformPress)] && [b accessibilityPerformPress])
+        return;
+    if (index == g_last_tab)
+        return rex_run(@"client.tab.close", nil);
+    NSString* session = current_session_id();
+    if (!session.length) {
+        rexui_log([NSString stringWithFormat:@"tabs: tab %d not closed: the session shown isn't known yet", index]);
+        return;
+    }
+    close_tab_by_server(session, index);
 }
 
 NSString* current_session_id(void) {
@@ -513,7 +567,10 @@ static void render_poll(void) {
 extern "C" void rexui_tabs_rendered(void) {
     g_rendered_at = CACurrentMediaTime();
     pane_styles_wake();
+    pane_clear_now();
+    pane_clear_soon();
     rexstate_layout_dirty();
+    panes_rex_rendered();
     if (g_render_due) {
         g_render_again = true;
         return;
@@ -617,7 +674,7 @@ void dump_tabs(NSView* view, int depth) {
         [extra appendFormat:@" ax-value=\"%@\"", v];
     [g_dump appendFormat:@"%*s%@ frame=%@%@\n", depth * 2, "", NSStringFromClass([view class]),
                          NSStringFromRect(view.frame), extra];
-    if ([NSStringFromClass([view class]) containsString:RXNS(RXN_182)]) {
+    if ([NSStringFromClass([view class]) containsString:RXNS(RXN_191)]) {
         unsigned n = 0;
         Ivar* ivars = class_copyIvarList([view class], &n);
         for (unsigned i = 0; i < n; i++) {

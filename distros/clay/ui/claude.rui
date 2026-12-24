@@ -6,7 +6,7 @@ Dock {
     color: surface
     group: "side"; title: qsTr("Claude"); iconColor: clay
     icon: web.favicon || "staroflife.fill"
-    key: "cmd+j"; groupKey: "cmd+shift+s"
+    key: "cmd+j"; groupKey: "cmd+shift+b"
     bar: "float"; barKey: "cmd+s"; barColor: surface
     transition: "melt"; iconFly: true
 

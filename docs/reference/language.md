@@ -211,6 +211,33 @@ A Dock's or Drawer's `key` takes modifiers (`cmd`, `ctrl`, `alt`/`opt`, `shift`)
 the same keys. `keys.list` is every key there is (the docks', the Drawers', Shortcuts, Rex's bindings and menu items),
 for a distro to show its own key overview.
 
+### Keyboard layouts
+
+`keyboard_layout = "mine.json"` in `rui-config.lua` is `keyboard_layouts/mine.json` in the distro, `"dvorak.json"` when unset
+(cmd+shift+h t n s move between the panes); `"qwerty.json"` has cmd+shift+h j k l, and `"rex"` is no layout at all.
+
+```json
+{
+    "name": "Mine",
+    "keys": {
+        "cmd+shift+h": "pane.focus.left",
+        "cmd+alt+1": {"action": "client.tab.goto", "args": {"index": 1}}
+    },
+    "options": {"tab_bar": true}
+}
+```
+
+- `keys`: a key, as a Dock writes one, and the Rex action it runs (`rex.run`'s names). It needs cmd, ctrl or alt, or is a
+  function key: one that types would be taken from every program.
+- `options`: any of `rui-config.lua`'s options, for those it doesn't set itself. A distro's files read their own keys from
+  there (`key: conf.values["my-key"] || "cmd+shift+j"`), so a layout can move them out of its own keys' way.
+- `name`: what Settings shows (Keys, Keyboard layout: every file there is in the folder).
+
+A save is read at once. A distro without the file gets the shared one of that name (`dvorak.json`, `qwerty.json`).
+
+A dock's own key and `init.lua`'s come before the layout's, so keep a file's keys off them. A key two things take, or a mistake
+in the layout, is a warning in the dev tools' Console, with its file and line.
+
 ## Selecting text
 
 `selectable: true` on a Text: a drag selects, two clicks a word, three the line, shift extends; `selectedText` follows.

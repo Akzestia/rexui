@@ -55,46 +55,46 @@ Dock {
     function address(q) {
         const t = q.trim();
         if (/^[a-z][a-z0-9+.-]*:\/\//i.test(t)) return t;
-            if (t.indexOf(" ") < 0 && /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d+)?(\/.*)?$/i.test(t)) return "https://" + t;
-            return "https://duckduckgo.com/?q=" + encodeURIComponent(t);
-            }
-        function go() {
-            const t = query.trim();
-            if (!t) return;
-            rex.openPane(address(t), { in: true });
-            search.open = false;
-        }
+        if (t.indexOf(" ") < 0 && /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d+)?(\/.*)?$/i.test(t)) return "https://" + t;
+        return "https://duckduckgo.com/?q=" + encodeURIComponent(t);
+    }
+    function go() {
+        const t = query.trim();
+        if (!t) return;
+        rex.openPane(address(t), { in: true });
+        search.open = false;
+    }
 
-        Drawer {
-            id: search
-            key: "cmd+s"; placement: "pane"; lazy: true
-            color: surface; rounding: 0; shape: cut; animation: 160
-            onOpenChanged: if (open) { field.text = ""; query = ""; }
-            Column {
-                width: 560; padding: 12; spacing: 8
-                Row { spacing: 6; horizontalPadding: 2
-                    Rectangle { width: 16; height: 3; color: valley }; Rectangle { width: 8; height: 3; color: mint }; Rectangle { width: 8; height: 3; color: magenta }
-                    Item { grow: 1 }
-                    Text { text: caps(qsTr("Web search")) + "  //  DUCKDUCKGO"; font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption }
-                }
-                Rectangle {
-                    height: 42; color: well; shape: cutButton; border.width: 1; border.color: field.focused ? primary : hairline
-                    Row { horizontalPadding: 12; spacing: 10
-                        Column { Item { grow: 1 } Icon { name: "magnifyingglass"; font.size: 14; color: inkDim } Item { grow: 1 } }
-                        TextField {
-                            id: field; grow: 1; autofocus: true
-                            placeholder: qsTr("Search DuckDuckGo or type an address"); font.family: fontUi; font.size: 15; color: ink
-                            onTextChanged: query = text
-                            onAccepted: go()
-                            onCancelled: search.open = false
-                        }
+    Drawer {
+        id: search
+        key: "cmd+s"; placement: "pane"; lazy: true
+        color: surface; rounding: 0; shape: cut; animation: 160
+        onOpenChanged: if (open) { field.text = ""; query = ""; }
+        Column {
+            width: 560; padding: 12; spacing: 8
+            Row { spacing: 6; horizontalPadding: 2
+                Rectangle { width: 16; height: 3; color: valley }; Rectangle { width: 8; height: 3; color: mint }; Rectangle { width: 8; height: 3; color: magenta }
+                Item { grow: 1 }
+                Text { text: caps(qsTr("Web search")) + "  //  DUCKDUCKGO"; font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption }
+            }
+            Rectangle {
+                height: 42; color: well; shape: cutButton; border.width: 1; border.color: field.focused ? primary : hairline
+                Row { horizontalPadding: 12; spacing: 10
+                    Column { Item { grow: 1 } Icon { name: "magnifyingglass"; font.size: 14; color: inkDim } Item { grow: 1 } }
+                    TextField {
+                        id: field; grow: 1; autofocus: true
+                        placeholder: qsTr("Search DuckDuckGo or type an address"); font.family: fontUi; font.size: 15; color: ink
+                        onTextChanged: query = text
+                        onAccepted: go()
+                        onCancelled: search.open = false
                     }
                 }
-                Row { spacing: 6; horizontalPadding: 2
-                    Text { text: query.trim() ? caps(address(query) === "https://duckduckgo.com/?q=" + encodeURIComponent(query.trim()) ? qsTr("Search") : qsTr("Open")) : ""; font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: primary }
-                    Item { grow: 1 }
-                    Text { text: caps(qsTr("Return: in this pane  ·  Esc")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: faint }
-                }
+            }
+            Row { spacing: 6; horizontalPadding: 2
+                Text { text: query.trim() ? caps(address(query) === "https://duckduckgo.com/?q=" + encodeURIComponent(query.trim()) ? qsTr("Search") : qsTr("Open")) : ""; font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: primary }
+                Item { grow: 1 }
+                Text { text: caps(qsTr("Return: in this pane  ·  Esc")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: faint }
             }
         }
     }
+}

@@ -2,8 +2,39 @@
 // SPDX-License-Identifier: LicenseRef-rexui-1.0
 #include "web/web.h"
 
+#import <objc/message.h>
+
+static void web_feature(WKPreferences* prefs, NSString* key, BOOL on) {
+    static NSArray* features;
+    static bool missing;
+    SEL list = NSSelectorFromString(@"_features"), set = NSSelectorFromString(@"_setEnabled:forFeature:");
+    if (!features && !missing) {
+        if ([WKPreferences respondsToSelector:list] && [prefs respondsToSelector:set])
+            features = ((NSArray * (*)(id, SEL)) objc_msgSend)(WKPreferences.class, list);
+        missing = !features;
+    }
+    for (id f in features) {
+        if (![[f valueForKey:@"key"] isEqual:key])
+            continue;
+        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(prefs, set, on, f);
+        static NSMutableSet* told;
+        if (!told)
+            told = [NSMutableSet set];
+        if (![told containsObject:key])
+            rexui_log([NSString stringWithFormat:@"web: %@ %@ in the WebViews", key, on ? @"on" : @"off"]);
+        [told addObject:key];
+        return;
+    }
+    static bool said;
+    if (!said)
+        rexui_log([NSString stringWithFormat:@"web: %@ isn't in this WebKit's features: left as WebKit has it", key]);
+    said = true;
+}
+
 WKWebView* make_webview(RXNode* n) {
     WKWebViewConfiguration* cfg = [WKWebViewConfiguration new];
+    if (g_config.web_transport)
+        web_feature(cfg.preferences, @"WebTransportEnabled", YES);
     cfg.websiteDataStore = WKWebsiteDataStore.defaultDataStore;
     cfg.webExtensionController = extensions();
     cfg.applicationNameForUserAgent = @"Version/26.0 Safari/605.1.15";
@@ -268,7 +299,56 @@ bool on_screen(RXNode* n) {
     return n.view.window && !n.view.hiddenOrHasHiddenAncestor;
 }
 
+static NSMapTable<RXNode*, NSMutableArray*>* g_prep_later;
+static double g_prep_first;
+static bool g_prep_sweeping;
+constexpr double kLaunchOver = 3;
+
+void web_prepare_due(RXNode* n) {
+    NSMutableArray* works = [g_prep_later objectForKey:n];
+    if (!works)
+        return;
+    [g_prep_later removeObjectForKey:n];
+    for (void (^w)(void) in works)
+        w();
+}
+
+static void prep_sweep(void) {
+    for (RXNode* n in g_prep_later.keyEnumerator.allObjects) {
+        web_prepare_due(n);
+        if (g_prep_later.count)
+            dispatch_async(dispatch_get_main_queue(), ^{
+                prep_sweep();
+            });
+        return;
+    }
+}
+
+void web_prepare_later(RXNode* n, void (^work)(void)) {
+    const double now = CACurrentMediaTime();
+    if (!g_prep_first)
+        g_prep_first = now;
+    if (now - g_prep_first > kLaunchOver || on_screen(n) || web_lent_to_pane(n))
+        return work();
+    if (!g_prep_later)
+        g_prep_later = [NSMapTable weakToStrongObjectsMapTable];
+    NSMutableArray* works = [g_prep_later objectForKey:n];
+    if (!works)
+        [g_prep_later setObject:(works = [NSMutableArray array]) forKey:n];
+    [works addObject:[work copy]];
+    if (g_prep_sweeping)
+        return;
+    g_prep_sweeping = true;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, int64_t((g_prep_first + kLaunchOver - now) * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+                       g_prep_sweeping = false;
+                       prep_sweep();
+                   });
+}
+
 void web_load(RXNode* n, NSString* text) {
+    if (!flag(n, P::lazy, true) || on_screen(n) || web_lent_to_pane(n))
+        web_prepare_due(n);
     if (n.preparing > 0) {
         n.deferred = text;
         return;
@@ -304,9 +384,12 @@ void web_adblock_settings(RXNode* n) {
         [(WKWebView*)n.view loadRequest:[NSURLRequest requestWithURL:g_ubol.optionsPageURL]];
 }
 
+void web_open_waiting(RXNode* n);
 void web_prepared(RXNode* n) {
     if (--n.preparing > 0)
         return;
+    if (!n.deferred && n.waiting && web_lent_to_pane(n))
+        return web_open_waiting(n);
     if (!n.deferred)
         return web_visibility();
     NSString* url = n.deferred;
@@ -431,6 +514,8 @@ bool web_key(NSEvent* e) {
     if (e.code == NSURLErrorCancelled)
         return;
     NSString* msg = e.localizedDescription ?: @"failed";
+    rexui_log([NSString stringWithFormat:@"%@: a page failed (%@ %ld, %@): %@", self.doc.path.lastPathComponent, e.domain, (long)e.code,
+                                         ((NSURL *)e.userInfo[NSURLErrorFailingURLErrorKey]).host ?: ((WKWebView *)self.view).URL.host ?: @"?", msg]);
     if (self.doc.ctx) {
         doc_call(self.doc, @"update", @[@(self.uid), @{@"error": msg}]);
         doc_call(self.doc, @"emit", @[@(self.uid), @"failed", @[msg]]);
@@ -473,6 +558,20 @@ static void ended_again(RXNode* n, NSString* url, NSString* name, NSString* host
         [w reload];
     else
         n.waiting = url;
+}
+- (void)webView:(WKWebView*)w
+    didReceiveAuthenticationChallenge:(NSURLAuthenticationChallenge*)ch
+                    completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential*))done {
+    NSURLProtectionSpace* space = ch.protectionSpace;
+    NSString* host = space.host.lowercaseString;
+    bool loopback = [host isEqualToString:@"localhost"] || [host isEqualToString:@"127.0.0.1"] ||
+        [host isEqualToString:@"::1"] || [host isEqualToString:@"[::1]"];
+    if (g_config.web_transport && loopback && space.serverTrust &&
+        [space.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust]) {
+        done(NSURLSessionAuthChallengeUseCredential, [NSURLCredential credentialForTrust:space.serverTrust]);
+        return;
+    }
+    done(NSURLSessionAuthChallengePerformDefaultHandling, nil);
 }
 - (void)webViewWebContentProcessDidTerminate:(WKWebView*)w {
     NSString* url = w.URL.absoluteString;

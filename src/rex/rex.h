@@ -11,6 +11,7 @@ void rex_slide_place(const void* chrome, const void* content);
 bool rex_easing_move(const void* layer, CGRect frame, bool animated);
 bool rex_easing_spring(double* out);
 void* rex_panes(const void* content);
+bool rex_split_edges(const void* content, double top, double bottom, double left, double right, bool dry);
 void rex_pane_insets(double* out);
 void* rex_shown_tab(void);
 bool rex_floating_pane(const void* content, const char* id, const void** pane, const void** layer);

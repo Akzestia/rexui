@@ -2,13 +2,14 @@ set working-directory := '../'
 
 build := "build"
 lib := build / "rexui.dylib"
-frameworks := "-lcompression -framework AppKit -framework QuartzCore -framework Metal -framework ImageIO -framework CoreText -framework WebKit -framework UniformTypeIdentifiers -framework AVFoundation -framework UserNotifications -framework CoreMedia -framework IOKit -framework QuickLookThumbnailing -framework GameController -framework IOSurface -lsqlite3 -licucore"
-flags := "-std=c++23 -fobjc-arc -arch arm64 -Wall -Wextra -Wshadow -Warc-repeated-use-of-weak -Wno-unused-parameter -Wno-missing-field-initializers -Werror -I src -I backends/include -I third_party -I " + build
+frameworks := "-lcompression -framework AppKit -framework Carbon -framework QuartzCore -framework Metal -framework ImageIO -framework CoreText -framework WebKit -framework UniformTypeIdentifiers -framework AVFoundation -framework UserNotifications -framework CoreMedia -framework IOKit -framework QuickLookThumbnailing -framework GameController -framework IOSurface -lsqlite3 -licucore"
+flags := "-std=c++23 -fobjc-arc -arch arm64 -fno-c++-static-destructors -Wall -Wextra -Wshadow -Warc-repeated-use-of-weak -Wno-unused-parameter -Wno-missing-field-initializers -Werror -I src -I backends/include -I third_party -I " + build
 swift := "xcrun swiftc -O -wmo -parse-as-library -module-name RexUIRex -target arm64-apple-macos15 -import-objc-header src/rex/bridge.h -I src"
 
 [doc("The library: every src/**/*.mm, src/**/*.cc and src/rex/*.swift, ad-hoc signed; rexui-check and rui-ls beside it; only what changed, in parallel (jm/dylib.mk)")]
 dylib: requirements
     @mkdir -p {{build}}
+    @f="$(printf '%s' '{{flags}}' | cat - jm/dylib.mk | shasum)"; [ "$(cat {{build}}/flags 2>/dev/null)" = "$f" ] || { rm -rf {{build}}/obj/src; echo "$f" > {{build}}/flags; }
     make -s -f jm/dylib.mk -j "$(sysctl -n hw.ncpu)" FLAGS='{{flags}}' FRAMEWORKS='{{frameworks}}' SWIFT='{{swift}}'
 
 [doc("The release library (just install's): -O3 for every Apple silicon Mac (-mcpu=apple-m1: M1 and later), full LTO (build/release); copied over build/rexui.dylib, which Rex UI loads")]
@@ -18,7 +19,8 @@ release: requirements
     just build::dylib >/dev/null
     opt='-O3 -mcpu=apple-m1 -flto=full'
     mkdir -p build/release
-    if [ "$(cat build/release/flags 2>/dev/null)" != "$opt" ]; then rm -rf build/release/obj build/release/rexui.dylib; echo "$opt" > build/release/flags; fi
+    f="$opt $(printf '%s' '{{flags}}' | cat - jm/dylib.mk | shasum)"
+    if [ "$(cat build/release/flags 2>/dev/null)" != "$f" ]; then rm -rf build/release/obj build/release/rexui.dylib; echo "$f" > build/release/flags; fi
     make -s -f jm/dylib.mk -j "$(sysctl -n hw.ncpu)" B=build/release FLAGS='{{flags}}' FRAMEWORKS='{{frameworks}}' SWIFT='{{swift}}' \
         OPT="$opt" build/release/rexui.dylib
     cp build/release/rexui.dylib build/rexui.dylib.new

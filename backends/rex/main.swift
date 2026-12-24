@@ -27,7 +27,10 @@ func cliPath() -> String {
         let cli = app + "/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
         if FileManager.default.isExecutableFile(atPath: cli) { return cli }
     }
-    return "/Applications/Rex Beta.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+    let installed = ["/Applications/Rex.app", "/Applications/Rex Beta.app"].map {
+        $0 + "/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex"
+    }
+    return installed.first { FileManager.default.isExecutableFile(atPath: $0) } ?? installed[0]
 }
 let cli = cliPath()
 

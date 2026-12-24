@@ -180,5 +180,49 @@ if [ ! -f "$copy/.rexui-stamp" ] || [ "$(cat "$copy/.rexui-stamp")" != "$stamp" 
     echo "$stamp" > "$copy/.rexui-stamp"
 fi
 
+running=$(pgrep -f -- "^$(printf '%s' "$copy/Contents/MacOS/$exe_name" | sed 's/[][\.*^$+?(){}|]/\\&/g')( |\$)" | head -1 || true)
+if [ -n "$running" ]; then
+    where=$(ps -p "$running" -wwE -o command= 2>/dev/null | tr ' ' '\n' | grep -E '^REX_(BLOCK|SESSION)=' || true)
+    at_block=$(sed -n 's/^REX_BLOCK=//p' <<<"$where" | head -1)
+    at_session=$(sed -n 's/^REX_SESSION=//p' <<<"$where" | head -1)
+    rex_cli=/Applications/Rex\ Beta.app/Contents/Helpers/Rex\ Server.rex/Contents/MacOS/rex
+    if [ -n "$at_block" ] && [ -z "$at_session" ]; then
+        at_session=$("$rex_cli" api call session.list 2>/dev/null | python3 -c 'import json, subprocess, sys
+for s in json.load(sys.stdin).get("sessions", []):
+    sid = s.get("session_id") or s.get("id")
+    out = subprocess.run([sys.argv[1], "api", "call", "session.view", json.dumps({"session_id": sid})], capture_output=True, text=True).stdout
+    if sys.argv[2] in out:
+        print(sid)
+        break' "$rex_cli" "$at_block" 2>/dev/null || true)
+    fi
+    app_name=$(basename "$src" .app)
+    if [ -z "$at_block" ]; then
+        echo "rexui embed: $app_name is already running (pid $running), not in a pane: quit it to open it here"
+        exit 0
+    fi
+    if [ "$at_block" = "${REX_BLOCK:-}" ]; then
+        echo "rexui embed: $app_name is already running in this pane (pid $running)"
+        exit 0
+    fi
+    focused=""
+    if [ -n "$at_session" ] &&
+        focused=$("$rex_cli" api call session.focus_block "{\"session_id\":\"$at_session\",\"block_id\":\"$at_block\"}" 2>&1); then
+        echo "rexui embed: $app_name is already running (pid $running): shown in its pane, $at_block"
+        exit 0
+    fi
+    if [ -n "$at_session" ] && ! grep -q 'not found' <<<"$focused"; then
+        echo "rexui embed: $app_name is already running (pid $running, in $at_block), not shown: $focused"
+        exit 0
+    fi
+    echo "rexui embed: $app_name was running (pid $running) for a pane that's gone ($at_block): quitting it to open it here"
+    kill -TERM "$running" 2>/dev/null || true
+    for _ in $(seq 1 100); do kill -0 "$running" 2>/dev/null || break; sleep 0.1; done
+    if kill -0 "$running" 2>/dev/null; then
+        echo "rexui embed: $app_name (pid $running) didn't quit in 10 s: killed"
+        kill -KILL "$running" 2>/dev/null || true
+        for _ in $(seq 1 50); do kill -0 "$running" 2>/dev/null || break; sleep 0.1; done
+    fi
+fi
+
 export DYLD_INSERT_LIBRARIES="$lib"
 exec "$copy/Contents/MacOS/$exe_name" "$@"

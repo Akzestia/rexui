@@ -75,7 +75,8 @@ Dock {
         { id: "pane.close", icon: "xmark", title: qsTr("Close Pane"), enabled: true, key: keyOf("Close Pane"), danger: true },
     ]
     property string menuBlock: (context.block && context.block.block) || ""
-    property var menuPane: (panes.list || []).find((p) => p.id === menuBlock) || null
+    property var menuPane: (panes.list || []).concat(panes.quick || []).find((p) => p.id === menuBlock) || null
+    property bool menuQuick: !!(menuPane && menuPane.quick)
     property string menuBg: (menuPane && menuPane.data && menuPane.data.bg) || conf.values["endfield-pane-background"] || "blueprint"
     property var bgChoices: [
         { v: "blueprint", l: qsTr("Blueprint") }, { v: "survey", l: qsTr("Survey") }, { v: "dots", l: qsTr("Dots") },
@@ -150,162 +151,166 @@ Dock {
         placement: "pointer"; command: ["context.menu"]
         color: surface; rounding: 0; shape: cut; animation: 160
         Column {
-            width: 264; padding: 8; spacing: 1
+            width: menuQuick ? 524 : 264; padding: 8; spacing: 1
             Row { spacing: 6; horizontalPadding: 4; verticalPadding: 3
                 Rectangle { width: 16; height: 3; color: valley }; Rectangle { width: 8; height: 3; color: mint }; Rectangle { width: 8; height: 3; color: magenta }
                 Item { grow: 1 }
-                Text { text: menuPane ? "PANE " + two(menuPane.index + 1) : ""; font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.6; color: caption } }
+                Text { text: menuQuick ? caps(qsTr("Quick Terminal")) : menuPane ? "PANE " + two(menuPane.index + 1) : ""; font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.6; color: caption } }
             Grid {
-                columns: 1; spacing: 1
-                model: menuItems
-                delegate: Stack {
-                    property bool hot: itemButton.hovered && !!modelData.enabled
-                    Row { visible: !!modelData.separator; spacing: 6; horizontalPadding: 6; verticalPadding: 5
-                        Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
-                        Text { text: caps(modelData.title || ""); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption }
-                        Rectangle { grow: 1; height: 1; color: hairline } }
-                    Stack {
-                        visible: !modelData.separator
-                        Rectangle { color: hot ? containerHigh : "transparent"; colorAnimation: 90 }
-                        Row {
-                            Rectangle { width: 3; height: 28; color: hot ? (modelData.danger ? red : signal) : "transparent" }
+                columns: menuQuick ? 2 : 1; spacing: menuQuick ? 12 : 1
+                Grid {
+                    columns: 1; spacing: 1
+                    model: menuItems
+                    delegate: Stack {
+                        property bool hot: itemButton.hovered && !!modelData.enabled
+                        Row { visible: !!modelData.separator; spacing: 6; horizontalPadding: 6; verticalPadding: 5
+                            Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
+                            Text { text: caps(modelData.title || ""); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption }
+                            Rectangle { grow: 1; height: 1; color: hairline } }
+                        Stack {
+                            visible: !modelData.separator
+                            Rectangle { color: hot ? containerHigh : "transparent"; colorAnimation: 90 }
                             Row {
-                                spacing: 9; horizontalPadding: 8; height: 28
-                                Icon { name: modelData.icon || "circle"; font.size: 11; width: 14; color: !modelData.enabled ? faint : hot ? (modelData.danger ? red : primary) : inkDim }
-                                Text { text: modelData.title || ""; font.family: fontUi; font.size: 13; color: modelData.enabled ? ink : faint }
-                                Item { grow: 1 }
-                                KeyCap { visible: !!modelData.key; key: modelData.key || ""; small: true }
+                                Rectangle { width: 3; height: 28; color: hot ? (modelData.danger ? red : signal) : "transparent" }
+                                Row {
+                                    spacing: 9; horizontalPadding: 8; height: 28
+                                    Icon { name: modelData.icon || "circle"; font.size: 11; width: 14; color: !modelData.enabled ? faint : hot ? (modelData.danger ? red : primary) : inkDim }
+                                    Text { text: modelData.title || ""; font.family: fontUi; font.size: 13; color: modelData.enabled ? ink : faint }
+                                    Item { grow: 1 }
+                                    KeyCap { visible: !!modelData.key; key: modelData.key || ""; small: true }
+                                }
                             }
+                            Button { id: itemButton; stateLayer: false; enabled: !modelData.separator && !!modelData.enabled
+                                onClicked: { ctxMenu.open = false; runItem(modelData.id); } }
                         }
-                        Button { id: itemButton; stateLayer: false; enabled: !modelData.separator && !!modelData.enabled
-                            onClicked: { ctxMenu.open = false; runItem(modelData.id); } }
                     }
                 }
-            }
-            Column {
-                visible: !!menuBlock; horizontalPadding: 6; spacing: 6; verticalPadding: 6
-                Row { spacing: 6
-                    Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
-                    Text { text: caps(qsTr("Background")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption } }
-                Grid {
-                    columns: 4; spacing: 3
-                    model: bgChoices
-                    delegate: Stack {
-                        Rectangle {
-                            height: 22; halign: "center"; valign: "center"
-                            color: menuBg === modelData.v ? signal : bgButton.hovered ? containerHigh : "transparent"; colorAnimation: 120
-                            border.width: 1; border.color: menuBg === modelData.v ? signal : bgButton.hovered ? lineHot : hairline
-                            Text { text: modelData.l; font.family: fontUi; font.size: 10.5; color: menuBg === modelData.v ? onSignal : ink }
-                        }
-                        Button { id: bgButton; stateLayer: false; onClicked: rex.paneData(menuBlock, "bg", modelData.v) }
-                    }
-                }
-                Row { spacing: 6
-                    Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
-                    Text { text: caps(qsTr("Frame")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption } }
-                Grid {
-                    columns: 3; spacing: 3
-                    model: shapeChoices
-                    delegate: Stack {
-                        Rectangle {
-                            height: 22; shape: modelData.p; halign: "center"; valign: "center"
-                            color: menuShape === modelData.v ? signal : shapeButton.hovered ? containerHigh : "transparent"; colorAnimation: 120
-                            border.width: 1; border.color: menuShape === modelData.v ? signal : shapeButton.hovered ? lineHot : hairline
-                            Text { text: modelData.l; font.family: fontUi; font.size: 10.5; color: menuShape === modelData.v ? onSignal : ink }
-                        }
-                        Button { id: shapeButton; stateLayer: false; onClicked: rex.paneData(menuBlock, "shape", modelData.v || null) }
-                    }
-                }
-                Row { spacing: 6; visible: (files.state.media || []).length > 0
-                    Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
-                    Text { text: caps(qsTr("Media")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption } }
-                Grid {
-                    visible: (files.state.media || []).length > 0
-                    columns: 4; spacing: 3
-                    model: (files.state.media || []).slice(0, 8)
-                    delegate: Stack {
-                        height: 38
-                        Rectangle {
-                            color: container; shape: cutPlate
-                            border.width: menuMedia === modelData.path ? 2 : 1
-                            border.color: menuMedia === modelData.path ? signal : mediaButton.hovered ? lineHot : hairline; colorAnimation: 120
-                            Image { visible: modelData.kind === "image"; source: modelData.kind === "image" ? modelData.path : ""; fit: "cover" }
-                            Stack { visible: modelData.kind === "video"; halign: "center"; valign: "center"; Icon { name: "film"; font.size: 13; color: inkDim } }
-                        }
-                        Button { id: mediaButton; stateLayer: false; onClicked: chooseMedia(modelData) }
-                    }
-                }
-                Row { spacing: 6; valign: "center"
-                    Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
-                    Text { text: caps(qsTr("Dim")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption }
-                    Item { grow: 1 }
+                Column {
+                    visible: !!menuBlock; horizontalPadding: 6; spacing: 6; verticalPadding: 6
+                    Row { spacing: 6
+                        Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
+                        Text { text: caps(qsTr("Background")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption } }
                     Grid {
-                        columns: 2; spacing: 3
-                        model: [{ v: false, l: qsTr("This pane") }, { v: true, l: qsTr("All panes") }]
+                        columns: 4; spacing: 3
+                        model: bgChoices
                         delegate: Stack {
                             Rectangle {
-                                horizontalPadding: 6; height: 16; valign: "center"
-                                color: lookAll === modelData.v ? alpha(signal, 0.16) : "transparent"; colorAnimation: 120
-                                border.width: 1; border.color: lookAll === modelData.v ? signal : scopeButton.hovered ? lineHot : hairline
-                                Text { text: caps(modelData.l); font.family: fontMono; font.mono: true; font.size: 8; font.letterSpacing: 0.6; color: lookAll === modelData.v ? primary : caption }
+                                height: 22; halign: "center"; valign: "center"
+                                color: menuBg === modelData.v ? signal : bgButton.hovered ? containerHigh : "transparent"; colorAnimation: 120
+                                border.width: 1; border.color: menuBg === modelData.v ? signal : bgButton.hovered ? lineHot : hairline
+                                Text { text: modelData.l; font.family: fontUi; font.size: 10.5; color: menuBg === modelData.v ? onSignal : ink }
                             }
-                            Button { id: scopeButton; stateLayer: false; onClicked: lookAll = modelData.v }
+                            Button { id: bgButton; stateLayer: false; onClicked: rex.paneData(menuBlock, "bg", modelData.v) }
                         }
-                    } }
-                Grid {
-                    columns: 6; spacing: 3
-                    model: dimChoices
-                    delegate: Stack {
-                        property bool on: lookNow("dim") === modelData.v
-                        Rectangle {
-                            height: 22; halign: "center"; valign: "center"
-                            color: on ? signal : dimButton.hovered ? containerHigh : "transparent"; colorAnimation: 120
-                            border.width: 1; border.color: on ? signal : dimButton.hovered ? lineHot : hairline
-                            Text { text: lookLabel(modelData); font.family: fontUi; font.size: 10; color: on ? onSignal : ink }
-                        }
-                        Button { id: dimButton; stateLayer: false; onClicked: lookSet("dim", modelData.v) }
                     }
-                }
-                Row {
-                    spacing: 8; valign: "center"
-                    Slider { grow: 1; from: 0; to: 1; color: signal; trackColor: hairline; value: lookEff("dim"); onMoved: lookDrag("dim", value); onReleased: lookDrag("dim", value) }
-                    Text { width: 38; align: "right"; text: lookShow("dim"); font.family: fontNum; font.size: 10.5; font.tabular: true; color: inkDim }
-                }
-                Row { spacing: 6
-                    Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
-                    Text { text: caps(qsTr("Blur")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption } }
-                Grid {
-                    columns: 6; spacing: 3
-                    model: blurChoices
-                    delegate: Stack {
-                        property bool on: lookNow("blur") === modelData.v
-                        Rectangle {
-                            height: 22; halign: "center"; valign: "center"
-                            color: on ? signal : blurButton.hovered ? containerHigh : "transparent"; colorAnimation: 120
-                            border.width: 1; border.color: on ? signal : blurButton.hovered ? lineHot : hairline
-                            Text { text: lookLabel(modelData); font.family: fontUi; font.size: 10; color: on ? onSignal : ink }
-                        }
-                        Button { id: blurButton; stateLayer: false; onClicked: lookSet("blur", modelData.v) }
-                    }
-                }
-                Row {
-                    spacing: 8; valign: "center"
-                    Slider { grow: 1; from: 0; to: 64; color: signal; trackColor: hairline; value: lookEff("blur"); onMoved: lookDrag("blur", value); onReleased: lookDrag("blur", value) }
-                    Text { width: 38; align: "right"; text: lookShow("blur"); font.family: fontNum; font.size: 10.5; font.tabular: true; color: inkDim }
-                }
-                Row { spacing: 6
-                    Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
-                    Text { text: caps(qsTr("Debug")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption } }
-                Row {
-                    spacing: 10
+                    Row { spacing: 6; visible: !menuQuick
+                        Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
+                        Text { text: caps(qsTr("Frame")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption } }
                     Grid {
-                        columns: 2; spacing: 10
-                        model: debugChoices
+                        visible: !menuQuick
+                        columns: 3; spacing: 3
+                        model: shapeChoices
                         delegate: Stack {
-                            Row { spacing: 6
-                                Diamond { on: debugOn(modelData.v); size: 9 }
-                                Text { text: modelData.l; font.family: fontUi; font.size: 11.5; color: ink } }
-                            Button { stateLayer: false; onClicked: debugFlip(modelData.v) }
+                            Rectangle {
+                                height: 22; shape: modelData.p; halign: "center"; valign: "center"
+                                color: menuShape === modelData.v ? signal : shapeButton.hovered ? containerHigh : "transparent"; colorAnimation: 120
+                                border.width: 1; border.color: menuShape === modelData.v ? signal : shapeButton.hovered ? lineHot : hairline
+                                Text { text: modelData.l; font.family: fontUi; font.size: 10.5; color: menuShape === modelData.v ? onSignal : ink }
+                            }
+                            Button { id: shapeButton; stateLayer: false; onClicked: rex.paneData(menuBlock, "shape", modelData.v || null) }
+                        }
+                    }
+                    Row { spacing: 6; visible: (files.state.media || []).length > 0
+                        Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
+                        Text { text: caps(qsTr("Media")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption } }
+                    Grid {
+                        visible: (files.state.media || []).length > 0
+                        columns: 4; spacing: 3
+                        model: (files.state.media || []).slice(0, 8)
+                        delegate: Stack {
+                            height: 38
+                            Rectangle {
+                                color: container; shape: cutPlate
+                                border.width: menuMedia === modelData.path ? 2 : 1
+                                border.color: menuMedia === modelData.path ? signal : mediaButton.hovered ? lineHot : hairline; colorAnimation: 120
+                                Image { visible: modelData.kind === "image"; source: modelData.kind === "image" ? modelData.path : ""; fit: "cover" }
+                                Stack { visible: modelData.kind === "video"; halign: "center"; valign: "center"; Icon { name: "film"; font.size: 13; color: inkDim } }
+                            }
+                            Button { id: mediaButton; stateLayer: false; onClicked: chooseMedia(modelData) }
+                        }
+                    }
+                    Row { spacing: 6; valign: "center"
+                        Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
+                        Text { text: caps(qsTr("Dim")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption }
+                        Item { grow: 1 }
+                        Grid {
+                            columns: 2; spacing: 3
+                            model: [{ v: false, l: menuQuick ? qsTr("Quick Terminal") : qsTr("This pane") }, { v: true, l: qsTr("All panes") }]
+                            delegate: Stack {
+                                Rectangle {
+                                    horizontalPadding: 6; height: 16; valign: "center"
+                                    color: lookAll === modelData.v ? alpha(signal, 0.16) : "transparent"; colorAnimation: 120
+                                    border.width: 1; border.color: lookAll === modelData.v ? signal : scopeButton.hovered ? lineHot : hairline
+                                    Text { text: caps(modelData.l); font.family: fontMono; font.mono: true; font.size: 8; font.letterSpacing: 0.6; color: lookAll === modelData.v ? primary : caption }
+                                }
+                                Button { id: scopeButton; stateLayer: false; onClicked: lookAll = modelData.v }
+                            }
+                        } }
+                    Grid {
+                        columns: 6; spacing: 3
+                        model: dimChoices
+                        delegate: Stack {
+                            property bool on: lookNow("dim") === modelData.v
+                            Rectangle {
+                                height: 22; halign: "center"; valign: "center"
+                                color: on ? signal : dimButton.hovered ? containerHigh : "transparent"; colorAnimation: 120
+                                border.width: 1; border.color: on ? signal : dimButton.hovered ? lineHot : hairline
+                                Text { text: lookLabel(modelData); font.family: fontUi; font.size: 10; color: on ? onSignal : ink }
+                            }
+                            Button { id: dimButton; stateLayer: false; onClicked: lookSet("dim", modelData.v) }
+                        }
+                    }
+                    Row {
+                        spacing: 8; valign: "center"
+                        Slider { grow: 1; from: 0; to: 1; color: signal; trackColor: hairline; value: lookEff("dim"); onMoved: lookDrag("dim", value); onReleased: lookDrag("dim", value) }
+                        Text { width: 38; align: "right"; text: lookShow("dim"); font.family: fontNum; font.size: 10.5; font.tabular: true; color: inkDim }
+                    }
+                    Row { spacing: 6
+                        Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
+                        Text { text: caps(qsTr("Blur")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption } }
+                    Grid {
+                        columns: 6; spacing: 3
+                        model: blurChoices
+                        delegate: Stack {
+                            property bool on: lookNow("blur") === modelData.v
+                            Rectangle {
+                                height: 22; halign: "center"; valign: "center"
+                                color: on ? signal : blurButton.hovered ? containerHigh : "transparent"; colorAnimation: 120
+                                border.width: 1; border.color: on ? signal : blurButton.hovered ? lineHot : hairline
+                                Text { text: lookLabel(modelData); font.family: fontUi; font.size: 10; color: on ? onSignal : ink }
+                            }
+                            Button { id: blurButton; stateLayer: false; onClicked: lookSet("blur", modelData.v) }
+                        }
+                    }
+                    Row {
+                        spacing: 8; valign: "center"
+                        Slider { grow: 1; from: 0; to: 64; color: signal; trackColor: hairline; value: lookEff("blur"); onMoved: lookDrag("blur", value); onReleased: lookDrag("blur", value) }
+                        Text { width: 38; align: "right"; text: lookShow("blur"); font.family: fontNum; font.size: 10.5; font.tabular: true; color: inkDim }
+                    }
+                    Row { spacing: 6
+                        Text { text: "//"; font.family: fontMono; font.mono: true; font.size: 8.5; color: faint }
+                        Text { text: caps(qsTr("Debug")); font.family: fontMono; font.mono: true; font.size: 8.5; font.letterSpacing: 0.8; color: caption } }
+                    Row {
+                        spacing: 10
+                        Grid {
+                            columns: 2; spacing: 10
+                            model: debugChoices
+                            delegate: Stack {
+                                Row { spacing: 6
+                                    Diamond { on: debugOn(modelData.v); size: 9 }
+                                    Text { text: modelData.l; font.family: fontUi; font.size: 11.5; color: ink } }
+                                Button { stateLayer: false; onClicked: debugFlip(modelData.v) }
+                            }
                         }
                     }
                 }

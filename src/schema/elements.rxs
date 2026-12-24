@@ -473,6 +473,7 @@ type List : box {
     reveal: real = -1  measure
     revealAlign: enum(center) = ""  measure
     revealAnimation: real = 0  measure
+    revealHold: real = 0  measure
     fade: real = 0  measure
     gutter: real = 10  measure
     virtualized: bool = false  measure

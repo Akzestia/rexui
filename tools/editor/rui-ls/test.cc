@@ -435,6 +435,23 @@ int main(int argc, char** argv) {
     std::string formatted = format(messy, spaces);
     check("format: members, continuations, blocks, delegates; templates and comments as they are", formatted == tidy,
           "\n" + formatted);
+    const std::string regex_tidy =
+        joinl({"Dock {", "    Text { text: \"((x\".replace(/^[^\\w(]*\\(+/, \"\") }",
+               "    property var r: [/[)\\]]/g, /\\{/]", "    function half(n) { return n / (2) / 1 }",
+               "    function f(s) {", "        if (s) return /a(/.test(s)", "        return (s / 2)", "    }",
+               "    Text { text: String(4 / 2 / 2) }", "}", ""});
+    std::string regex_messy;
+    for (size_t a = 0;;) {
+        size_t nl = regex_tidy.find('\n', a);
+        std::string l = regex_tidy.substr(a, nl == std::string::npos ? std::string::npos : nl - a);
+        regex_messy += (a ? "\n" : "") + (l.empty() ? l : "  " + l);
+        if (nl == std::string::npos)
+            break;
+        a = nl + 1;
+    }
+    check("format: a regex literal's brackets open nothing, a division's do",
+          format(regex_tidy, spaces) == regex_tidy && format(regex_messy, spaces) == regex_tidy,
+          "\n" + format(regex_messy, spaces));
     check("format: a file that doesn't parse is left alone",
           format_edits(open("file:///broken.rui", "Dock {\n  Text {\n", 1), spaces).size() == 0);
 

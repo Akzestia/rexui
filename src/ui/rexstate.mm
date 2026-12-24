@@ -114,7 +114,7 @@ static void count_frames(void) {
 }
 
 static NSView* surface_under_pointer(void) {
-    static Class cls = NSClassFromString(RXNS(RXN_165)) ?: NSClassFromString(RXNS(RXN_164));
+    static Class cls = NSClassFromString(RXNS(RXN_171)) ?: NSClassFromString(RXNS(RXN_170));
     NSInteger n = [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0];
     NSWindow* w = [NSApp windowWithWindowNumber:n];
     if (!w || !cls)

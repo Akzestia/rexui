@@ -10,6 +10,8 @@ static char k_we_hid;
 
 void hook_chrome_layout(NSView* self, SEL sel) {
     orig_chrome_layout(self, sel);
+    if (is_quick_terminal(self.window))
+        return;
     NSView* tabbar = nil;
     for (NSView* v in self.subviews) {
         if (tabbar_class() && [v isKindOfClass:tabbar_class()])
@@ -49,7 +51,22 @@ void hook_chrome_layout(NSView* self, SEL sel) {
         CGFloat x = base.origin.x + c.left + d.left, y = y0 + c.top + d.top;
         NSRect to = NSMakeRect(x, y, MAX(0, NSMaxX(base) - c.right - d.right - x),
                                MAX(0, NSMaxY(base) - c.bottom - d.bottom - y));
-        glide_before(self, content, to);
+        int edged = pane_area_before(self, content, moved ? moved.rectValue : content.frame, to);
+        if (edged)
+            glide_drop(content, to);
+        else
+            glide_before(self, content, to);
+        if (edged == 2 && moved)
+            to = moved.rectValue;
+        if (edged == 1 && moved) {
+            to = moved.rectValue;
+            __weak NSView* chrome = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSView* me = chrome;
+                me.needsLayout = YES;
+                [me layoutSubtreeIfNeeded];
+            });
+        }
         motion_watch(content);
         ui_pointer_feed(self);
         term_full_frame(self, &to);
@@ -63,7 +80,8 @@ void hook_chrome_layout(NSView* self, SEL sel) {
         area = to;
         if (self.window)
             [g_pane_area setObject:[NSValue valueWithSize:to.size] forKey:self.window];
-        rex_slide_place((__bridge const void*)self, (__bridge const void*)content);
+        if (is_rex_window(self.window))
+            rex_slide_place((__bridge const void*)self, (__bridge const void*)content);
     } else {
         ui_layout_docks(self, NSMakeRect(0, top, self.bounds.size.width, self.bounds.size.height - top));
     }
@@ -105,5 +123,14 @@ void chrome_relayout(void) {
 
 bool is_rex_window(NSWindow* w) {
     return w && ![w isKindOfClass:[NSPanel class]] && (w.styleMask & NSWindowStyleMaskTitled)
-        && ![w.title hasPrefix:RXNS(RXN_166)] && ![w.identifier containsString:RXNS(RXN_166)];
+        && ![w.title hasPrefix:RXNS(RXN_172)] && ![w.identifier containsString:RXNS(RXN_172)];
+}
+
+bool is_quick_terminal(NSWindow* w) {
+    static Class panel = NSClassFromString(RXNS(RXN_258));
+    return w && panel && [w isKindOfClass:panel];
+}
+
+bool is_styled_window(NSWindow* w) {
+    return is_rex_window(w) || (g_config.quick_terminal_rexui && is_quick_terminal(w));
 }

@@ -45,6 +45,7 @@ extern bool g_cursor_direct;
 NSCursor* cursor_themed(NSCursor* c);
 void icon_init(void);
 void icon_config_changed(void);
+void updates_init(void);
 void sidebar_off(void);
 void cursor_config_changed(void);
 NSString* cursor_describe(void);
@@ -126,7 +127,10 @@ void sessions_changed(void);
 
 void hook_window_set_background(NSWindow* self, SEL sel, NSColor* c);
 void update_window_bg(void);
-void tint_window(NSWindow* w);
+void tint_window(NSWindow* w, bool styled);
+void window_border_sync(void);
+void quick_terminal_init(void);
+void quick_terminal_corners_sync(void);
 void hook_other_clear_classes(Class done);
 void hook_set_clear(id self, SEL sel, MTLClearColor c);
 
@@ -140,11 +144,24 @@ void apply_all(void);
 void each_commit(bool (^f)(void));
 void motion_config(void);
 void glide_before(NSView* chrome, NSView* content, NSRect to);
+extern bool g_area_shared;
+void glide_drop(NSView* content, NSRect to);
+bool edge_crop_timing(void);
+double edge_crop_ms(void);
+int edge_crop(NSView* content, NSRect was, NSRect now, bool hold);
+void edge_crop_cancel(void);
 void glide_panes_from_now(NSView* chrome, NSView* content, double wait_s, bool others, CGRect from,
                           NSView* (^arriving)(void), void (^unlift)(bool landed));
 void glide_panes_abandon(void);
 void motion_watch(NSView* content);
 void motion_frame_filter(NSRect (^f)(NSView* v, NSRect asked));
+void room_make(NSMapTable<NSView*, NSValue*>* places, NSRect slot, NSView* content);
+bool room_made(void);
+double room_secs(void);
+CAMediaTimingFunction* room_curve(void);
+void room_settle(double secs);
+void room_end(void);
+bool chrome_area_by_dock(void);
 
 void scroll_install(void);
 
@@ -156,5 +173,6 @@ bool term_full_frame(NSView* chrome, NSRect* to);
 
 bool pane_resize_event(NSEvent* e);
 void pane_lines(NSView* v, NSMutableArray<NSView*>* out);
+int pane_area_before(NSView* chrome, NSView* content, NSRect shown, NSRect to);
 
 void send_event_on(NSEvent* e);

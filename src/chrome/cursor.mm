@@ -318,7 +318,59 @@ static NSCursor *g_cursor_want, *g_cursor_req;
 static int g_cursor_flips;
 static bool g_cursor_armed;
 
+bool cursor_blank(NSCursor* c) {
+    if (!c)
+        return false;
+    static NSMapTable<NSCursor*, NSNumber*>* known = [NSMapTable weakToStrongObjectsMapTable];
+    if (NSNumber* k = [known objectForKey:c])
+        return k.boolValue;
+    bool blank = true;
+    if (CGImageRef img = [c.image CGImageForProposedRect:nullptr context:nil hints:nil]) {
+        uint8_t px[16 * 16 * 4] = {};
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef ctx =
+            CGBitmapContextCreate(px, 16, 16, 8, 16 * 4, cs, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(cs);
+        if (ctx) {
+            CGContextDrawImage(ctx, CGRectMake(0, 0, 16, 16), img);
+            CGContextRelease(ctx);
+            for (int i = 3; i < 16 * 16 * 4 && blank; i += 4)
+                blank = px[i] == 0;
+        }
+    }
+    [known setObject:@(blank) forKey:c];
+    return blank;
+}
+
+static void note_blank(NSCursor* c) {
+    static bool was;
+    const bool blank = cursor_blank(c);
+    if (blank == was)
+        return;
+    was = blank;
+    NSString* from = @"";
+    if (blank) {
+        NSArray<NSString*>* st = NSThread.callStackSymbols;
+        NSMutableArray<NSString*>* frames = [NSMutableArray array];
+        for (NSUInteger i = 3; i < st.count && frames.count < 6; i++) {
+            NSArray<NSString*>* parts =
+                [st[i] componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            NSMutableArray<NSString*>* words = [NSMutableArray array];
+            for (NSString* w in parts)
+                if (w.length)
+                    [words addObject:w];
+            if (words.count > 3)
+                [frames addObject:[[words subarrayWithRange:NSMakeRange(3, words.count - 3)]
+                                      componentsJoinedByString:@" "]];
+        }
+        from = [@", from " stringByAppendingString:[frames componentsJoinedByString:@" < "]];
+    }
+    rexui_log_file([NSString stringWithFormat:@"cursor: %@%@%@", blank ? @"blank" : @"shown again", from,
+                                              ui_host_under_pointer() ? @" (over rexui's own)" : @""]);
+}
+
 static void cursor_apply(NSCursor* c, SEL sel) {
+    note_blank(c);
     NSCursor* cur = NSCursor.currentCursor;
     double now = CACurrentMediaTime();
     if (c != cur)

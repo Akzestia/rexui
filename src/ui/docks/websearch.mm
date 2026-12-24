@@ -127,13 +127,9 @@ static void open_tab(RXSlot* slot, NSURL* url, bool show) {
         return;
     }
     rexui_log([NSString stringWithFormat:@"search: %@ opens %@", name, url.host ?: url.absoluteString]);
+    if (show)
+        slot.coming = path, slot.coming_at = CACurrentMediaTime();
     scan();
-    if (!show)
-        return;
-    slot.active = path;
-    slot.shown = true;
-    save_slot(slot);
-    chrome_relayout();
 }
 
 bool web_open_tab(RXDoc* from, NSURL* url, bool show) {
@@ -172,20 +168,20 @@ void bar_search(RXSlot* slot) {
     RXRoot* host = ui_root(chrome_of(w));
     RXSearchBar* s = [[RXSearchBar alloc] initWithFrame:NSZeroRect];
     s.owner = slot;
-    NSColor* fill = parse_color(str(slot.lead.root, P::barColor, @"")) ?: g_theme.bg;
+    NSColor *fill = bar_fill(slot), *ink = ink_on(fill);
     s.layer.backgroundColor = fill.CGColor;
     s.layer.cornerRadius = 14;
     s.layer.cornerCurve = kCACornerCurveContinuous;
     s.layer.borderWidth = 0.5;
-    s.layer.borderColor = [g_theme.fg colorWithAlphaComponent:0.14].CGColor;
+    s.layer.borderColor = [ink colorWithAlphaComponent:0.14].CGColor;
     s.layer.shadowOpacity = 0.3, s.layer.shadowRadius = 10, s.layer.shadowOffset = CGSizeMake(0, -3);
     CALayer* icon = [RXLayer layer];
-    put_symbol(icon, symbol(@"magnifyingglass", 14, NSFontWeightMedium, [g_theme.fg colorWithAlphaComponent:0.55]),
+    put_symbol(icon, symbol(@"magnifyingglass", 14, NSFontWeightMedium, [ink colorWithAlphaComponent:0.55]),
                NSMakeRect(14, (kSearchH - 18) / 2, 18, 18));
     [s.layer addSublayer:icon];
     RXEditor* field = [[RXEditor alloc] initMultiline:false];
     field.font = [NSFont systemFontOfSize:15];
-    field.color = g_theme.fg;
+    field.color = ink;
     field.placeholder = tr(@"Search or type an address");
     field.host = s;
     field.layer.frame = CGRectMake(40, (kSearchH - 22) / 2, kSearchW - 54, 22);
@@ -264,20 +260,13 @@ void bar_search_click(NSEvent* e) {
 }
 
 void close_web_doc(RXSlot* slot, RXDoc* doc) {
+    NSString* next = nil;
     if ([active_member(slot).path isEqualToString:doc.path]) {
-        NSUInteger i = [slot.members indexOfObject:doc];
-        RXDoc* next = nil;
-        if (i != NSNotFound && i > 0)
-            next = slot.members[i - 1];
-        else if (i != NSNotFound && i + 1 < slot.members.count)
-            next = slot.members[i + 1];
-        if (next)
-            slot_switch(slot, next.path);
-        else {
-            slot.shown = false;
-            save_slot(slot);
-            chrome_relayout();
-        }
+        const NSUInteger i = [slot.members indexOfObject:doc];
+        if (i != NSNotFound && slot.members.count > 1)
+            next = slot.members[i > 0 ? i - 1 : 1].path;
+        if (slot.shown)
+            slot_hide(slot);
     }
     if (!is_tab_doc(doc)) {
         web_close_pages(doc);
@@ -285,7 +274,11 @@ void close_web_doc(RXSlot* slot, RXDoc* doc) {
     }
     NSString *path = doc.path, *name = path.lastPathComponent;
     rexui_log([NSString stringWithFormat:@"%@: closed", name]);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    const double out = MAX(300, num(slot_lead(slot), P::animation, 220) + 80);
+    __weak RXSlot* weak = slot;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(out * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        if (RXSlot* of = weak; next && [of.active isEqualToString:path])
+            of.active = next, save_slot(of);
         NSFileManager* fm = NSFileManager.defaultManager;
         [fm removeItemAtPath:path error:nil];
         scan();

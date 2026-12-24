@@ -11,7 +11,8 @@
 
 namespace rx::keys {
 
-enum : uint8_t { k_cmd = 1, k_ctrl = 2, k_alt = 4, k_shift = 8 };
+enum : uint8_t { k_cmd = 1, k_ctrl = 2, k_alt = 4, k_shift = 8, k_fn = 16 };
+inline constexpr uint8_t k_mods = 31;
 inline constexpr uint16_t k_by_chars = 0xFFFF;
 inline constexpr size_t k_max_chars = 16;
 
@@ -45,13 +46,13 @@ class Table {
     bool add(std::u16string_view spec, Target t);
     void seal();
 
-    bool wants_chars(uint8_t mods) const { return (char_mods_ >> (mods & 15)) & 1; }
+    bool wants_chars(uint8_t mods) const { return (char_mods_ >> (mods & k_mods)) & 1; }
     size_t find(uint16_t code, uint8_t mods, std::u16string_view chars, Target* out, size_t cap) const;
     size_t size() const { return by_code_.size() + by_char_.size() + by_string_.size(); }
 
   private:
-    static uint32_t code_key(uint8_t mods, uint16_t code) { return uint32_t(mods & 15) << 16 | code; }
-    static uint32_t char_key(uint8_t mods, uint32_t cp) { return uint32_t(mods & 15) << 21 | cp; }
+    static uint32_t code_key(uint8_t mods, uint16_t code) { return uint32_t(mods & k_mods) << 16 | code; }
+    static uint32_t char_key(uint8_t mods, uint32_t cp) { return uint32_t(mods & k_mods) << 21 | cp; }
 
     std::flat_multimap<uint32_t, Target> by_code_;
     std::flat_multimap<uint32_t, Target> by_char_;
@@ -61,7 +62,7 @@ class Table {
     };
     std::vector<Long> by_string_;
     std::vector<std::pair<uint32_t, Target>> pending_code_, pending_char_;
-    uint16_t char_mods_ = 0;
+    uint32_t char_mods_ = 0;
 };
 
 inline bool before(const Target& a, const Target& b) {

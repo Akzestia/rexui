@@ -230,6 +230,7 @@ void native_call(RXDoc* doc, int uid, NSString* method, NSString* arg) {
         if (is_list(n)) {
             NSArray<NSString*>* at = [arg componentsSeparatedByString:@","];
             RXScrollLayer* sv = (RXScrollLayer*)n.layer;
+            [sv settle];
             sv.offset = (sv.horizontal ? at.firstObject : at.lastObject).doubleValue;
         }
     } else if ([method isEqualToString:@"releaseFocus"]) {
@@ -295,7 +296,7 @@ static id api_rex(RXDoc* doc, NSArray* a) {
                                                  doc.path.lastPathComponent, name]);
             return nil;
         }
-        bool ours = [name hasPrefix:RXNS(RXN_181)] || [name hasPrefix:@"rex."] || [name hasPrefix:@"SU"];
+        bool ours = [name hasPrefix:RXNS(RXN_190)] || [name hasPrefix:@"rex."] || [name hasPrefix:@"SU"];
         if (!ours)
             return nil;
         if (!v || v == NSNull.null)
